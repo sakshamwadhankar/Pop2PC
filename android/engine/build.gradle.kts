@@ -11,12 +11,12 @@ android {
     sourceSets {
         getByName("main") {
             manifest.srcFile("vendor/source/Bcore/src/main/AndroidManifest.xml")
-            java.srcDirs("vendor/source/Bcore/src/main/java", "src/main/java")
+            java.srcDirs("vendor/source/Bcore/src/main/java")
             aidl.srcDirs("vendor/source/Bcore/src/main/aidl")
-            res.srcDirs("vendor/source/Bcore/src/main/res", "src/main/res")
+            res.srcDirs("vendor/source/Bcore/src/main/res")
         }
     }
-    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
+    externalNativeBuild { cmake { path = file("CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } }
 }
 
