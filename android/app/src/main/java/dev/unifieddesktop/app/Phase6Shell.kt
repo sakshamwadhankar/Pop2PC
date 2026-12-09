@@ -175,8 +175,8 @@ class ShellRoot(
     /**
      * Harness-only typing probe (Phase 12 round 2). The Phase-5 latency probe reports the
      * moment the key "flash" is really drawn; in shell mode only the Test window's own flash
-     * area did that, so typing in the Browser, VS Code or Notepad++ produced no LAT line at
-     * all. This 28x28 px square at the bottom-right of the desktop flashes white on every
+     * area did that, so typing in another window (such as the Browser) produced no LAT line
+     * at all. This 28x28 px square at the bottom-right of the desktop flashes white on every
      * key-down while it is armed (`p6:probe on`), which gives the probe the same draw
      * timestamp for a key typed into ANY focused window. It is GONE unless armed, so the
      * normal UI is unchanged.
@@ -296,8 +296,6 @@ class ShellRoot(
         }
         startMenu.onLaunch = { app -> openApp(app); closeStartMenu() }
         startMenu.onLaunchInstalled = { id -> openCatalogApp(id); closeStartMenu() }
-        startMenu.onLaunchImported = { entry -> launchImported(entry); closeStartMenu() }
-        startMenu.onLaunchWindows = { lnk -> launchShortcut(lnk); closeStartMenu() }
         SettingsDispatch.onWallpaperPick = { i -> setWallpaper(i) }
     }
 
@@ -476,12 +474,10 @@ class ShellRoot(
 
     // ------------------------------------------------------------------ windows
 
-    enum class App { APPCENTER, FILES, BROWSER, SETTINGS, TEST, X11, VSCODE, ANDROID;
+    enum class App { APPCENTER, FILES, BROWSER, SETTINGS, TEST, ANDROID;
         fun title(): String = when (this) {
             APPCENTER -> "App Center"
             FILES -> "Files"; BROWSER -> "Browser"; SETTINGS -> "Settings"; TEST -> "Test"
-            X11 -> X11Title.BASE
-            VSCODE -> "VS Code"
             ANDROID -> "Android app"
         }
     }
@@ -491,10 +487,9 @@ class ShellRoot(
         private set
 
     /**
-     * Open (or re-focus) an app window. [guest] names the hidden Android app for ANDROID;
-     * [title] names the app inside an X11 window (B-087), reusing the one X11 window.
+     * Open (or re-focus) an app window. [guest] names the hidden Android app for ANDROID.
      */
-    fun openApp(app: App, guest: String? = null, title: String? = null): ShellWindowView {
+    fun openApp(app: App, guest: String? = null): ShellWindowView {
         // B-090: the Android window hosts exactly one guest. Opening a different package
         // must not reuse the old TextureView/display, and an uninstall must close it so the
         // next import launches against a fresh display instead of a black stale surface.
@@ -505,19 +500,11 @@ class ShellRoot(
         }
         val existing = frames.values.firstOrNull { it.app == app }
         if (existing != null) {
-            if (app == App.X11) {
-                val t = title?.takeIf { it.isNotBlank() } ?: X11Title.BASE
-                model.rename(existing.win.id, t)
-            }
             model.focus(existing.win.id)
             syncViews()
             return existing
         }
-        val initialTitle = if (app == App.X11) {
-            title?.takeIf { it.isNotBlank() } ?: X11Title.BASE
-        } else {
-            app.title()
-        }
+        val initialTitle = app.title()
         val workH = desktopH - TASKBAR_H
         val defW = (desktopW * 0.70f).toInt()
         val defH = (workH * 0.70f).toInt()
@@ -551,10 +538,6 @@ class ShellRoot(
 
     private var testContent: TestWindowContent? = null
 
-    /** The live X11 window content, if that window is open (B-077 reconnect proof). */
-    fun x11Content(): X11WindowContent? =
-        frames.values.firstNotNullOfOrNull { it.content as? X11WindowContent }
-
     /** Phase 11 D-e: the live Browser WebView. The injected shim checks for itself, so
      *  pushing into a page without it is a no-op (`window.udCam && ...`). */
     fun cameraWeb(): android.webkit.WebView? =
@@ -583,17 +566,6 @@ class ShellRoot(
             ?: return "no catalog app [$id]"
         val v = Catalog.pick(app) ?: return "no version for ${app.name}"
         if (!Catalog.isUsable(v)) return "Not yet: ${v.note.ifEmpty { v.rating }}"
-        // B-109: a Windows app with no record and no executable must not open an empty X11
-        // frame. The App Center then shows "Not installed - Install?" and the Install button
-        // is the action. The shipped Notepad++ portable counts as installed data.
-        if (v.kind == "windows") {
-            val portable = app.id == "notepadpp" && Phase2Wine.nppExe(context).isFile
-            val exe = Phase2Wine.installedExe(context, app.id) != null
-            if (AppLaunch.needsInstall(app.id, Installed.version(context, app.id), exe, portable)) {
-                P7Log.say(context, "APPCTR open ${app.id}: not installed")
-                return AppLaunch.NOT_INSTALLED
-            }
-        }
         return applyTarget(OpenRoute.of(app, v))
     }
 
@@ -605,24 +577,6 @@ class ShellRoot(
             "opened Browser ${t.url}"
         }
         "settings" -> { openApp(App.SETTINGS); "opened Settings" }
-        "vscode" -> { openApp(App.VSCODE); "opened VS Code" }
-        "x11" -> {
-            openApp(App.X11, title = t.title)
-            val name = AppLaunch.appName(t.title)
-            // B-109: a cold Wine boot takes seconds; report "Starting ..." until the X11
-            // window really maps, instead of claiming the app opened immediately.
-            Thread {
-                Phase2Wine.openCatalogApp(context, t.catalogId)
-                val mapped = Phase2X11.waitForCatalogWindow(context, t.catalogId, 45_000)
-                P7Log.say(context, "APPCTR map id=${t.catalogId} mapped=$mapped")
-                appCenter?.post {
-                    appCenter?.setStatus(
-                        if (mapped) AppLaunch.ready(name) else "Still starting $name... (Wine boot)",
-                    )
-                }
-            }.start()
-            AppLaunch.starting(name)
-        }
         "android" -> {
             if (t.guest.isEmpty()) "no package name"
             else if (!packageInstalled(t.guest)) {
@@ -649,7 +603,7 @@ class ShellRoot(
     /**
      * B-122: the flash time of the desktop frame carrying a key-down. In shell mode the only
      * draw source used to be the harness probe chip (armed by hand), so a key typed into a
-     * real window (Browser, VS Code, Notepad++) never reported a draw time and the latency
+     * real window (such as the Browser) never reported a draw time and the latency
      * probe never fired. This asks for one shell frame on key-down and reports when that
      * frame is composed; it draws no extra pixels, so the UI is unchanged.
      *
@@ -722,13 +676,6 @@ class ShellRoot(
         runCatching { context.unregisterReceiver(batteryReceiver) }
         toastHide?.let { removeCallbacks(it) }
         super.onDetachedFromWindow()
-    }
-
-    /** Close the X11 frame (its content reconnects when the next X11 app opens). */
-    fun closeX11Window(): Boolean {
-        val f = frames.values.firstOrNull { it.app == App.X11 } ?: return false
-        closeWindow(f.win.id)
-        return true
     }
 
     /** B-090: close the Android window showing [pkg] (after its import is removed/replaced). */
@@ -821,96 +768,6 @@ class ShellRoot(
     /** Rebuild the installed section from the records (after an install or uninstall). */
     fun refreshInstalledRows() {
         startMenu.setInstalledRows(InstalledMenu.rows(Installed.read(context), catalog))
-        // T15-3: the imported apps live in their own list (files/desktop/Imported + JSON), so
-        // a restart or a new link only has to re-read them.
-        startMenu.setImportedRows(ImportedApps.read(context))
-        // T15-3: shortcuts an MSI installer created are read fresh from the prefix, so an
-        // install the user just clicked through shows up the next time the menu opens.
-        startMenu.setWindowsRows(Phase2Wine.startMenuShortcuts(context))
-    }
-
-    /**
-     * T15-3: run a Windows shortcut created by an installed MSI (start.exe /unix resolves the
-     * .lnk through Wine's shell, exactly like double-clicking it on Windows).
-     */
-    fun launchShortcut(lnk: java.io.File): String {
-        if (!lnk.isFile) {
-            toast("${lnk.name}: the shortcut is gone")
-            return "missing ${lnk.path}"
-        }
-        openApp(App.X11, title = X11Title.exeTitle(lnk.nameWithoutExtension))
-        Thread {
-            try {
-                val ok = Phase2Wine.runShortcut(context, lnk)
-                P7Log.say(context, "IMPORT shortcut ${lnk.name} started=$ok")
-            } catch (t: Throwable) {
-                P7Log.say(context, "IMPORT shortcut ${lnk.name} fail: $t")
-            }
-        }.start()
-        return "starting ${lnk.nameWithoutExtension}"
-    }
-
-    /**
-     * T15-3: run an import from its start-menu row. A portable exe (or the exe found in an
-     * imported zip) starts under the shipped Wine loader in the X11 window; an msi starts
-     * msiexec with its normal UI on that window so the user clicks through it. A row that
-     * cannot run honestly says so - nothing is auto-run.
-     */
-    fun launchImported(entry: ImportedApps.ImportedApp): String {
-        val file = java.io.File(context.filesDir, entry.file)
-        val plan = ImportedApps.launchFor(entry)
-        return when (plan) {
-            ImportedApps.Launch.EXE, ImportedApps.Launch.ZIP_EXE -> {
-                val exe = if (plan == ImportedApps.Launch.ZIP_EXE) {
-                    java.io.File(context.filesDir, entry.exe)
-                } else file
-                if (!exe.isFile) {
-                    toast("${entry.name}: the staged file is missing")
-                    return "missing ${exe.path}"
-                }
-                val title = X11Title.exeTitle(exe.name)
-                openApp(App.X11, title = title)
-                Thread {
-                    try {
-                        if (!Phase2Wine.ensureLivePrefix(context, "import ${entry.name}")) {
-                            P7Log.say(context, "IMPORT launch ${entry.name}: Wine prefix not ready")
-                            return@Thread
-                        }
-                        val ok = Phase2Wine.openExe(context, exe.absolutePath)
-                        P7Log.say(context, "IMPORT launch ${entry.name} ok=$ok exe=${exe.name}")
-                    } catch (t: Throwable) {
-                        P7Log.say(context, "IMPORT launch ${entry.name} fail: $t")
-                    }
-                }.start()
-                "starting ${entry.name}"
-            }
-            ImportedApps.Launch.MSI -> {
-                if (!file.isFile) {
-                    toast("${entry.name}: the staged installer is missing")
-                    return "missing ${file.path}"
-                }
-                openApp(App.X11, title = "Installer - ${entry.name}")
-                Thread {
-                    try {
-                        val ok = Phase2Wine.runMsiInteractive(context, file)
-                        P7Log.say(context, "IMPORT installer ${entry.name} started=$ok")
-                        if (ok) {
-                            // Give the installer a moment to write its shortcuts, then let the
-                            // next start-menu open list them.
-                            Thread.sleep(2_000)
-                            post { refreshInstalledRows() }
-                        }
-                    } catch (t: Throwable) {
-                        P7Log.say(context, "IMPORT installer ${entry.name} fail: $t")
-                    }
-                }.start()
-                "installer started: ${entry.name}"
-            }
-            ImportedApps.Launch.UNSUPPORTED -> {
-                toast("${entry.name}: this file type cannot run yet")
-                "unsupported ${entry.name}"
-            }
-        }
     }
 
     /** Harness: every start-menu row, fixed entries first. */
@@ -1135,8 +992,8 @@ class ShellRoot(
     /** Wheel over the desktop: scroll whatever is under the pointer (the shell itself). */
     fun wheel(delta: Int, x: Int, y: Int) {
         moveTo(x, y)
-        // T15-3: the start menu's list scrolls with the PC wheel while the pointer is over the
-        // panel, so the Imported / Windows programs sections are reachable without a keyboard.
+        // The start menu's list scrolls with the PC wheel while the pointer is over the
+        // panel, so a long app list is reachable without a keyboard.
         if (startMenuOpen() && x >= startMenu.left && x < startMenu.right &&
             y >= startMenu.top && y < startMenu.bottom) {
             startMenu.scrollList(delta)

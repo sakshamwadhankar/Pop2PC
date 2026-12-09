@@ -26,7 +26,7 @@ class AndroidWindowContent(context: Context, private val guestPackage: String) :
     // B-076: a TextureView, not a SurfaceView. With a SurfaceView the desktop's encoder stopped
     // draining the moment this window appeared (phone `sent` froze at 47, PC rx=0), so the
     // guest display now renders into a SurfaceTexture that the shell composites like any other
-    // view. Measured before/after in docs/PHASE7_RESULT.md.
+    // view.
     private val view = TextureView(context)
     private val engine = EngineBridge(context)
 

@@ -1,7 +1,7 @@
 package dev.unifieddesktop.app
 
 /**
- * Phase 12 quality profiles (OPTIMIZATION.md section 2). Pure Kotlin so the choice is
+ * Phase 12 quality profiles. Pure Kotlin so the choice is
  * testable on the JVM; the service supplies real measurements and applies the result.
  *
  * Order of concern: never pick a profile the phone cannot sustain. A weak encoder or a hot

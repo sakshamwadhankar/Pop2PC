@@ -10,14 +10,12 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.io.File
 
 /**
  * The Phase-8 App Center: a search box, the catalog's apps, and the picked version (kind +
- * rating) for the selected app. Actions are real: builtin/web apps open their shell window,
- * Android apps are imported into the guest engine, Notepad++ installs from its pinned winget
- * manifest (URL + SHA-256, the Phase-2 pin), and "Open any .exe" runs a user-chosen file as
- * data under Wine. A version rated "Not yet" is shown with its reason and never installed.
+ * rating) for the selected app. Actions are real: builtin/web apps open their shell window
+ * and Android apps are imported into the guest engine. A version rated "Not yet" is shown
+ * with its reason and never installed.
  *
  * The view is pure UI over [Catalog] (the picker is unit-tested) and talks to the shell by
  * walking up to [ShellRoot]; it has no dependency on the link or the harness.
@@ -81,7 +79,7 @@ class AppCenterView(context: Context) : LinearLayout(context) {
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         addView(TextView(context).apply {
-            text = "Windows, Linux and Android apps"
+            text = "Apps"
             setTextColor(Theme.TEXT_DIM)
             Theme.px(this, Theme.CAPTION)
         })
@@ -107,21 +105,6 @@ class AppCenterView(context: Context) : LinearLayout(context) {
             })
         }, LayoutParams(LayoutParams.MATCH_PARENT, 108).apply { topMargin = 6 })
         addView(actionRow(), LayoutParams(LayoutParams.MATCH_PARENT, 34).apply { topMargin = 6 })
-        // T15-3: the Import entry. "From PC" asks the desktop's receiver to show its
-        // .exe/.msi/.zip dialog; "From URL" fetches the link with the proven resume path.
-        // Both stage the file in desktop/Imported and add a row under the start menu's
-        // Imported section; nothing runs until the user taps that row.
-        addView(LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(shellButton(context, "Import from PC") { importFromPc() }, LayoutParams(136, 30))
-            addView(shellButton(context, "Import from URL") { importFromUrl() }, LayoutParams(140, 30).apply {
-                marginStart = 6
-            })
-        }, LayoutParams(LayoutParams.MATCH_PARENT, 30).apply { topMargin = 6 })
-        addView(shellButton(context, "Open a Windows program") { pickWindowsProgram() }, LayoutParams(248, 30).apply {
-            topMargin = 8
-        })
         addView(status, LayoutParams(LayoutParams.MATCH_PARENT, 18).apply { topMargin = 2 })
 
         search.addTextChangedListener(object : TextWatcher {
@@ -213,11 +196,8 @@ class AppCenterView(context: Context) : LinearLayout(context) {
             }
         }
         val kind = when {
-            app.id == "vscode" -> DeskIcon.CODE
             app.id == "files" || app.id == "browser" || app.id == "settings" || app.id == "appcenter" -> DeskIcon.WINDOW
             app.versions.any { it.kind == "android" } -> DeskIcon.PHONE
-            app.versions.any { it.kind == "linux" } -> DeskIcon.TERMINAL
-            app.versions.any { it.kind == "windows" } -> DeskIcon.GRID
             else -> DeskIcon.GLOBE
         }
         val tint = when (kind) {
@@ -317,10 +297,6 @@ class AppCenterView(context: Context) : LinearLayout(context) {
         val have = Installed.version(context, app.id)
         val installable = when {
             v.kind == "android" -> v.packageName.isNotEmpty()
-            v.kind == "windows" -> v.source == "winget" && v.sha256.isNotEmpty() &&
-                v.fetch.startsWith("https://")
-            v.kind == "linux" -> v.source == "deb" && v.sha256.isNotEmpty() &&
-                v.fetch.startsWith("https://")
             else -> false
         }
         // Manager 04:55: "Included" looked like a pressed primary button. Show Install only
@@ -329,7 +305,7 @@ class AppCenterView(context: Context) : LinearLayout(context) {
         val needsInstall = usable && have.isEmpty() && installable
         installBtn.visibility = if (needsInstall) View.VISIBLE else View.GONE
         if (needsInstall) {
-            installBtn.text = if (v.kind == "windows") Winget.actionLabel(v.version, have) else "Install"
+            installBtn.text = "Install"
             installBtn.isEnabled = true
             installBtn.alpha = 1f
         }
@@ -360,8 +336,6 @@ class AppCenterView(context: Context) : LinearLayout(context) {
     private fun sourceLabel(kind: String): String = when (kind) {
         "builtin" -> "Built-in"
         "android" -> "Android"
-        "windows" -> "Windows"
-        "linux" -> "Linux"
         "web" -> "Web"
         else -> kind.replaceFirstChar { it.uppercase() }
     }
@@ -393,20 +367,12 @@ class AppCenterView(context: Context) : LinearLayout(context) {
         have.isNotEmpty() -> "Installed on this phone. Ready to open."
         v.kind == "android" && v.packageName.isNotEmpty() ->
             "Uses the copy already installed on this phone."
-        v.kind == "windows" && installable -> "Installs on the phone and runs with Wine."
-        v.kind == "linux" && installable -> "Installs into the phone's Linux system."
-        v.kind == "linux" -> "Ships with the phone and opens in its own window."
         else -> "Not available to install yet."
     }
 
     private fun installerState(v: CatalogVersion): String = when {
         v.kind == "builtin" || v.kind == "web" -> "none needed"
         v.kind == "android" && v.packageName.isNotEmpty() -> "Android import if installed, else Play page"
-        v.kind == "windows" && v.source == "winget" && v.sha256.isNotEmpty() ->
-            "winget: ${v.note.removePrefix("winget: ").ifEmpty { v.version }} (manifest URL + SHA-256)"
-        v.kind == "linux" && v.source == "deb" && v.sha256.isNotEmpty() ->
-            "Debian .deb (URL + SHA-256 -> rootfs)"
-        v.kind == "linux" -> "shipped with the app"
         else -> "installer not available yet"
     }
 
@@ -436,7 +402,7 @@ class AppCenterView(context: Context) : LinearLayout(context) {
         return "${Catalog.search(apps, q).size} rows: ${visibleNames()}"
     }
 
-    /** B-109: the shell reports when a cold Wine app finally maps its X11 window. */
+    /** The shell pushes a line into the App Center's status bar. */
     fun setStatus(s: String) {
         status.text = s
         say("status $s")
@@ -446,62 +412,6 @@ class AppCenterView(context: Context) : LinearLayout(context) {
     fun showInstalledTab(): String {
         setTab(1)
         return status.text.toString()
-    }
-
-    /**
-     * Manager 04:55: one button instead of a path field. It opens the Files window in .exe
-     * pick mode; choosing a file runs it through the same runExe path as before.
-     */
-    fun pickWindowsProgram(): String {
-        val s = shell() ?: return "no shell"
-        val w = s.openApp(ShellRoot.App.FILES)
-        val files = w.content as? FilesView ?: return "no files window"
-        files.pickFile("Choose a Windows program (.exe)") { f ->
-            post { runExe(f.absolutePath) }
-        }
-        status.text = "Choose a Windows program in Files"
-        return "Files opened: choose a .exe"
-    }
-
-    /**
-     * T15-3: "Import from PC". The file dialog must run on the PC (only it can read the
-     * user's disk), so this sends CH_CONTROL "import-pick"; the receiver opens its
-     * .exe/.msi/.zip dialog and pushes the chosen file back over the verified Files channel,
-     * where the link service stages it as an import.
-     */
-    fun importFromPc(): String {
-        val sess = Phase5Dispatch.session()
-        if (sess == null || !sess.sendControl("import-pick")) {
-            status.text = "Import from PC: connect the PC first"
-            say("import from pc: no link")
-            return status.text.toString()
-        }
-        status.text = "Import from PC: choose the .exe, .msi or .zip in the dialog on the PC"
-        say("import from pc: dialog requested")
-        return status.text.toString()
-    }
-
-    /**
-     * T15-3: "Import from URL". The link is fetched with the same Range/resume downloader the
-     * app uses for its runtime, then staged exactly like a PC import.
-     */
-    fun importFromUrl(): String {
-        val s = shell() ?: return "no shell"
-        s.prompt("Import from URL", "https://...an .exe or .msi", "Import") { url ->
-            val u = url.trim()
-            status.text = "downloading ${u.take(60)} ..."
-            say("import from url $u")
-            Thread {
-                val r = ImportedApps.importFromUrl(context, u) { line -> P7Log.say(context, "IMPORT $line") }
-                post {
-                    status.text = r.message
-                    shell()?.toast(r.message)
-                    shell()?.refreshInstalledRows()
-                }
-                P7Log.say(context, "IMPORT url -> ${r.message}")
-            }.start()
-        }
-        return "url dialog"
     }
 
     /** Install the selected app. Fast kinds answer now; downloads/imports run on a thread. */    fun installSelected(): String {
@@ -549,51 +459,6 @@ class AppCenterView(context: Context) : LinearLayout(context) {
                 }.start()
                 "importing ${v.packageName}..."
             }
-            "windows" -> {
-                if (v.source != "winget" || v.sha256.isEmpty() || !v.fetch.startsWith("https://")) {
-                    "installer not available yet: no pinned winget manifest"
-                } else {
-                    say("install ${app.id}: winget manifest ${v.fetch} sha=${v.sha256.take(12)}...")
-                    Thread {
-                        val r = try {
-                            Installers.installWinget(context, app.id, app.name, v) { msg ->
-                                post { status.text = msg }
-                            }
-                        } catch (t: Throwable) {
-                            android.util.Log.e("Phase6", "APPCTR install ${app.id} fail", t)
-                            P7Log.say(context, "APPCTR install ${app.id} fail ${t.javaClass.simpleName}: ${t.message}")
-                            "failed: ${t.message}"
-                        }
-                        post {
-                            status.text = "install ${app.name}: $r"
-                            shell()?.refreshInstalledRows()
-                            if (selected?.id == app.id) renderDetail()
-                        }
-                        P7Log.say(context, "APPCTR install ${app.id} -> $r")
-                    }.start()
-                    "winget: ${v.note.removePrefix("winget: ").ifEmpty { v.version }}"
-                }
-            }
-            "linux" -> {
-                if (v.source == "deb" && v.sha256.isNotEmpty() && v.fetch.startsWith("https://")) {
-                    say("install ${app.id}: deb ${v.fetch} sha=${v.sha256.take(12)}...")
-                    Thread {
-                        val r = try {
-                            Installers.installDeb(context, app.id, v) { msg ->
-                                post { status.text = msg }
-                            }
-                        } catch (t: Throwable) {
-                            P7Log.say(context, "APPCTR deb ${app.id} fail ${t.javaClass.simpleName}: ${t.message}")
-                            "failed: ${t.message}"
-                        }
-                        post { status.text = "install ${app.name}: $r" }
-                        P7Log.say(context, "APPCTR install ${app.id} -> $r")
-                    }.start()
-                    "downloading + unpacking ${v.version}..."
-                } else {
-                    "shipped with the app (no download)"
-                }
-            }
             else -> "installer not available yet"
         }
     }
@@ -631,67 +496,10 @@ class AppCenterView(context: Context) : LinearLayout(context) {
                 say("uninstall ${app.id} pkg=$pkg ok=${r.ok} msg=${r.message}")
                 "uninstall $pkg: ${if (r.ok) "ok" else "failed"} ${r.message ?: ""}"
             }
-            "windows" -> {
-                val rec = Installed.read(context)[app.id]
-                Installers.uninstallRefusal(rec)?.let { return it }
-                say("uninstall ${app.id} productCode=${rec!!.productCode}")
-                // B-088: close the program (and its X11 frame) before msiexec runs; a live
-                // client kept its window and content alive after a successful uninstall.
-                Phase2Wine.closeCatalogApps(context)
-                shell()?.closeX11Window()
-                Thread {
-                    val r = try {
-                        Installers.uninstallWinget(context, app.id) { msg ->
-                            post { status.text = msg }
-                        }
-                    } catch (t: Throwable) {
-                        P7Log.say(context, "APPCTR uninstall ${app.id} fail ${t.javaClass.simpleName}: ${t.message}")
-                        "failed: ${t.message}"
-                    }
-                    post {
-                        status.text = "uninstall ${app.name}: $r"
-                        shell()?.refreshInstalledRows()
-                        if (selected?.id == app.id) renderDetail()
-                    }
-                    P7Log.say(context, "APPCTR uninstall ${app.id} -> $r")
-                }.start()
-                "uninstalling ${app.name}..."
-            }
             "builtin" -> "cannot uninstall: built into the app"
             "web" -> "nothing to uninstall (web)"
-            else -> "cannot uninstall: the Linux rootfs copy is shared, not per-app"
+            else -> "cannot uninstall this app"
         }
-    }
-
-    /** "Open any .exe": run a user-chosen file as data under Wine. */
-    fun runExe(path: String): String {
-        val p = path.trim()
-        if (p.isEmpty()) return "enter a path first"
-        val f = File(p)
-        if (!f.isFile) return "no such file: $p"
-        say("open exe $p bytes=${f.length()}")
-        status.text = "starting $p (Wine)..."
-        // B-093: openExe reuses the one X11 frame, so rename it here; otherwise the previous
-        // catalog app's title stays above the new program. UI thread, before Wine starts.
-        val title = X11Title.exeTitle(f.name)
-        shell()?.openApp(ShellRoot.App.X11, title = title)
-        say("exe frame title \"$title\"")
-        Thread {
-            try {
-                // B-084: never boot over a live desktop. ensureLivePrefix reuses a live
-                // prefix and is serialized with the Phase 12 warm-up (D21), so a click while
-                // the warm-up is still booting waits for it instead of starting a second boot.
-                if (!Phase2Wine.ensureLivePrefix(context, "open exe")) {
-                    say("open exe: Wine prefix not ready")
-                }
-                val ok = Phase2Wine.openExe(context, p)
-                post { status.text = if (ok) "started $p" else "failed to start $p (see p7.log)" }
-            } catch (t: Throwable) {
-                post { status.text = "exe failed: ${t.message}" }
-                P7Log.say(context, "APPCTR exe fail ${t.javaClass.simpleName}: ${t.message}")
-            }
-        }.start()
-        return "starting $p ..."
     }
 
     private fun say(what: String) = P7Log.say(context, "APPCTR $what")

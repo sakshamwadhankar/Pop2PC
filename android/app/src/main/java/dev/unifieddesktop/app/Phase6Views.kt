@@ -32,8 +32,6 @@ internal fun ShellRoot.App.iconKind(): String = when (this) {
     ShellRoot.App.FILES -> DeskIcon.FOLDER
     ShellRoot.App.BROWSER -> DeskIcon.GLOBE
     ShellRoot.App.SETTINGS -> DeskIcon.GEAR
-    ShellRoot.App.VSCODE -> DeskIcon.CODE
-    ShellRoot.App.X11 -> DeskIcon.NOTE
     ShellRoot.App.ANDROID -> DeskIcon.PHONE
     ShellRoot.App.TEST -> DeskIcon.WINDOW
 }
@@ -43,8 +41,6 @@ internal fun ShellRoot.App.iconColor(): Int = when (this) {
     ShellRoot.App.FILES -> 0xFFE3A008.toInt()
     ShellRoot.App.BROWSER -> 0xFF3AA0FF.toInt()
     ShellRoot.App.SETTINGS -> 0xFF9BA6B8.toInt()
-    ShellRoot.App.VSCODE -> 0xFF4C8DFF.toInt()
-    ShellRoot.App.X11 -> 0xFF7FA6FF.toInt()
     ShellRoot.App.ANDROID -> 0xFFA78BFA.toInt()
     ShellRoot.App.TEST -> 0xFF6B7484.toInt()
 }
@@ -290,9 +286,6 @@ class StartMenuView(context: Context) : LinearLayout(context) {
             ShellRoot.App.APPCENTER,
             ShellRoot.App.SETTINGS,
         )
-
-        /** Steps shown under "All apps" that are always available. */
-        val BUILTIN = listOf(ShellRoot.App.VSCODE)
     }
 
     var onLaunch: ((ShellRoot.App) -> Unit)? = null
@@ -304,8 +297,6 @@ class StartMenuView(context: Context) : LinearLayout(context) {
         val catalogId: String?,
         val kind: String,
         val color: Int,
-        /** T15-3: set for an imported app, so a search can find and run it too. */
-        val imported: ImportedApps.ImportedApp? = null,
     )
 
     private val search = EditText(context).apply {
@@ -334,13 +325,6 @@ class StartMenuView(context: Context) : LinearLayout(context) {
     }
     private val installed = ArrayList<MenuRow>()
     private var shown: List<Entry> = emptyList()
-
-    // T15-3: the user's imported apps, shown as their own section below the app list.
-    private val importedRows = ArrayList<ImportedApps.ImportedApp>()
-    var onLaunchImported: ((ImportedApps.ImportedApp) -> Unit)? = null
-    // T15-3: Windows shortcuts an installer created (MSI imports), shown under their own label.
-    private val windowsRows = ArrayList<Pair<String, java.io.File>>()
-    var onLaunchWindows: ((java.io.File) -> Unit)? = null
 
     init {
         orientation = VERTICAL
@@ -388,25 +372,11 @@ class StartMenuView(context: Context) : LinearLayout(context) {
     }
 
 
-    fun setImportedRows(list: List<ImportedApps.ImportedApp>) {
-        importedRows.clear()
-        importedRows.addAll(list)
-        rebuild(search.text?.toString().orEmpty())
-    }
-
-    fun importedCount(): Int = importedRows.size
-
-    /** T15-3: the PC wheel over the panel scrolls the app/import list. */
+    /** The PC wheel over the panel scrolls the app list. */
     fun scrollList(delta: Int) {
         allScroll.scrollBy(0, -delta.coerceIn(-3, 3) * 60)
     }
 
-
-    fun setWindowsRows(list: List<Pair<String, java.io.File>>) {
-        windowsRows.clear()
-        windowsRows.addAll(list)
-        rebuild(search.text?.toString().orEmpty())
-    }
 
     /**
      * Manager 03:56: the panel must size itself to its content (search + pinned + rows) so
@@ -414,16 +384,12 @@ class StartMenuView(context: Context) : LinearLayout(context) {
      * of the work area and the list scrolls inside.
      */
     fun preferredHeight(): Int =
-        StartMenuLayout.panelHeight(shown.size) +
-            StartMenuLayout.importedExtra(importedRows.size) +
-            StartMenuLayout.windowsExtra(windowsRows.size)
+        StartMenuLayout.panelHeight(shown.size)
 
     /** Harness proof: the fixed rows plus the real installed rows, without Test. */
     fun rowsText(): String =
-        (listOf("Programs") + PINNED.map { it.title() } + BUILTIN.map { it.title() } +
-            installed.map { it.label } +
-            importedRows.map { "Imported:" + it.name } +
-            windowsRows.map { "Windows:" + it.first }).joinToString(" | ")
+        (listOf("Programs") + PINNED.map { it.title() } +
+            installed.map { it.label }).joinToString(" | ")
 
     /** The PC keyboard while the menu is open: type to filter, Enter opens the first match. */
     fun handleKey(down: Boolean, keyCode: Int, scan: Int, meta: Int): Boolean {
@@ -466,30 +432,18 @@ class StartMenuView(context: Context) : LinearLayout(context) {
         val q = query.trim().lowercase()
         val entries = ArrayList<Entry>()
         for (app in PINNED) entries.add(Entry(app.title(), app, null, app.iconKind(), app.iconColor()))
-        for (app in BUILTIN) entries.add(Entry(app.title(), app, null, app.iconKind(), app.iconColor()))
         for (r in installed) {
             val kind = when (r.kind.lowercase()) {
-                "windows" -> DeskIcon.NOTE
-                "linux" -> DeskIcon.TERMINAL
                 "android" -> DeskIcon.PHONE
                 "web" -> DeskIcon.GLOBE
                 else -> DeskIcon.WINDOW
             }
             val color = when (r.kind.lowercase()) {
-                "windows" -> 0xFF7FA6FF.toInt()
-                "linux" -> 0xFFE3A008.toInt()
                 "android" -> 0xFFA78BFA.toInt()
                 "web" -> 0xFF3AA0FF.toInt()
                 else -> Theme.ACCENT
             }
             entries.add(Entry(r.label, null, r.appId, kind, color))
-        }
-        // T15-3: a search also finds imported apps (the Imported section itself is hidden
-        // while a query is active, so without this a search would hide the user's imports).
-        if (q.isNotEmpty()) {
-            for (e in importedRows) {
-                entries.add(Entry(e.name, null, null, DeskIcon.TERMINAL, Theme.ACCENT, e))
-            }
         }
         val matches = if (q.isEmpty()) entries else entries.filter { it.label.lowercase().contains(q) }
         // Pinned grid: show it only when the user is not searching; the all-apps list always
@@ -497,42 +451,6 @@ class StartMenuView(context: Context) : LinearLayout(context) {
         pinnedRow.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
         shown = matches
         allCol.removeAllViews()
-        // T15-3: the user's imports come FIRST, so the feature is visible without scrolling:
-        // an exe runs, an msi shows its installer on the desktop (ImportedApps.launchFor).
-        if (q.isEmpty() && importedRows.isNotEmpty()) {
-            allCol.addView(sectionLabel("Imported").apply {
-                setPadding(6, 6, 6, 4)
-            }, LayoutParams(LayoutParams.MATCH_PARENT, 30))
-            for (entry in importedRows) {
-                val kind = when (ImportedApps.launchFor(entry)) {
-                    ImportedApps.Launch.MSI -> DeskIcon.WINDOW
-                    ImportedApps.Launch.EXE, ImportedApps.Launch.ZIP_EXE -> DeskIcon.TERMINAL
-                    else -> DeskIcon.NOTE
-                }
-                val row = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(8, 0, 8, 0)
-                    isClickable = true
-                    setOnClickListener { onLaunchImported?.invoke(entry) }
-                    addView(AppIconView(context, kind, Theme.ACCENT), LayoutParams(26, 26))
-                    addView(TextView(context).apply {
-                        text = entry.name
-                        setTextColor(Theme.TEXT)
-                        Theme.px(this, Theme.BODY_LARGE)
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setPadding(10, 0, 0, 0)
-                    }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                    addView(TextView(context).apply {
-                        text = if (entry.kind == ImportedApps.KIND_MSI) "installer" else entry.kind
-                        setTextColor(Theme.TEXT_DIM)
-                        Theme.px(this, Theme.CAPTION)
-                    })
-                }
-                allCol.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 40))
-            }
-        }
         allCol.addView(sectionLabel("All apps").apply {
             setPadding(6, 6, 6, 2)
         }, LayoutParams(LayoutParams.MATCH_PARENT, 28))
@@ -563,33 +481,6 @@ class StartMenuView(context: Context) : LinearLayout(context) {
                 setPadding(10, 12, 10, 12)
             })
         }
-        // T15-3: Windows shortcuts an installed MSI created (Start Menu .lnk files). They are
-        // what "the app lands in the start menu" means for an arbitrary installer: its own
-        // shortcut, launched through Wine's shell.
-        if (q.isEmpty() && windowsRows.isNotEmpty()) {
-            allCol.addView(sectionLabel("Windows programs").apply {
-                setPadding(6, 10, 6, 4)
-            }, LayoutParams(LayoutParams.MATCH_PARENT, 34))
-            for ((label, lnk) in windowsRows) {
-                val row = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(8, 0, 8, 0)
-                    isClickable = true
-                    setOnClickListener { onLaunchWindows?.invoke(lnk) }
-                    addView(AppIconView(context, DeskIcon.WINDOW, Theme.WARNING), LayoutParams(26, 26))
-                    addView(TextView(context).apply {
-                        text = label
-                        setTextColor(Theme.TEXT)
-                        Theme.px(this, Theme.BODY_LARGE)
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setPadding(10, 0, 0, 0)
-                    }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                }
-                allCol.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 40))
-            }
-        }
     }
 
     private fun launch(app: ShellRoot.App) {
@@ -597,11 +488,6 @@ class StartMenuView(context: Context) : LinearLayout(context) {
     }
 
     private fun open(e: Entry) {
-        val imp = e.imported
-        if (imp != null) {
-            onLaunchImported?.invoke(imp)
-            return
-        }
         val app = e.app
         if (app != null) onLaunch?.invoke(app) else e.catalogId?.let { onLaunchInstalled?.invoke(it) }
     }

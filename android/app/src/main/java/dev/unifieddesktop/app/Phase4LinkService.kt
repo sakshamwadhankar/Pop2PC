@@ -753,7 +753,7 @@ class Phase4LinkService : Service() {
         if (Phase12Tuning.tcpNoDelay) {
             try { sock.tcpNoDelay = true } catch (t: Throwable) { say("TUNING nodelay failed ${t.message}") }
         }
-        sock.soTimeout = Phase4Protocol.DEAD_TIMEOUT_MS.toInt() // link-dead timeout (docs/PHASE4_PROTOCOL.md)
+        sock.soTimeout = Phase4Protocol.DEAD_TIMEOUT_MS.toInt() // link-dead timeout
         val session = sock.session
         val client = session.peerCertificates.filterIsInstance<X509Certificate>().firstOrNull()
             ?: throw CertificateException("PC presented no client cert")
@@ -841,9 +841,8 @@ class Phase4LinkService : Service() {
         val p5 = Phase5Session(this, output, { line -> say(line) })
         currentPhase5 = p5
         // Phase 11 D-d: this session can send files to the PC, and incoming files land in
-        // files/desktop (verified before the .part file is renamed). T15-3: an import-flagged
-        // transfer lands in files/desktop/Imported and is registered in the imported list.
-        val fileSink = Phase11Files.Sink(Phase11Files.desktopDir(this), ImportedApps.dir(this))
+        // files/desktop (verified before the .part file is renamed).
+        val fileSink = Phase11Files.Sink(Phase11Files.desktopDir(this))
         Phase11Files.bindSender { bytes ->
             p5.writer.push(Phase4Protocol.Message.create(Phase4Protocol.CH_FILE, bytes))
         }
@@ -1029,19 +1028,9 @@ class Phase4LinkService : Service() {
                             try {
                                 val saved = fileSink.onMessage(m.payload)
                                 if (saved != null) {
-                                    if (saved.kind == Phase11Files.KIND_IMPORT) {
-                                        // T15-3: the PC's "Import app" button. Stage it as an
-                                        // import (sha recorded, duplicate collapsed) and tell
-                                        // the user; the start menu's Imported section refreshes.
-                                        val r = ImportedApps.stage(this, saved.file, "pc")
-                                        say("IMPORT from pc ${saved.file.name} -> ${r.message}")
-                                        p5.shell()?.toast(r.message)
-                                        p5.shell()?.refreshInstalledRows()
-                                    } else {
-                                        say("P11FILE saved ${saved.file.name} ${saved.file.length()} B sha256=" +
-                                            Phase11Files.sha256(saved.file).joinToString("") { "%02x".format(it) }.take(16))
-                                        p5.shell()?.toast(Toasts.fileReceived(saved.file.name))
-                                    }
+                                    say("P11FILE saved ${saved.file.name} ${saved.file.length()} B sha256=" +
+                                        Phase11Files.sha256(saved.file).joinToString("") { "%02x".format(it) }.take(16))
+                                    p5.shell()?.toast(Toasts.fileReceived(saved.file.name))
                                 }
                             } catch (t: Throwable) {
                                 say("P11FILE failed ${t.javaClass.simpleName}: ${t.message}")

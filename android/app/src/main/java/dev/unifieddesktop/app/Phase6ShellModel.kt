@@ -75,7 +75,7 @@ class ShellModel(
         return win
     }
 
-    /** Rename a window in place (B-087: an X11 frame shows the app it was asked for). */
+    /** Rename a window in place (B-087: a reused frame shows the app it was asked for). */
     fun rename(id: Int, title: String): Boolean {
         val win = byId(id) ?: return false
         win.title = title

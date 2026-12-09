@@ -5,7 +5,7 @@ import android.content.Intent
 
 /**
  * Phase-4 harness actions, driven by the debug receiver / activity extra "phase4x"
- * (same pattern as Phase2Dispatch/Phase3Dispatch, B-028: broadcasts never replay):
+ * (B-028: broadcasts never replay):
  *
  *   adb shell am broadcast -n dev.unifieddesktop.app/.HarnessReceiver --es phase4x start
  *
@@ -96,8 +96,6 @@ object Phase4Dispatch {
                             Phase4Log.say(ctx, "P12TUNING unknown profile [$arg]; keep ${Phase12Tuning.describe()}")
                         }
                     }
-                    "p12warm" -> Phase4Log.say(ctx, Phase12Preload.configure(arg))
-                    "p12nppwarm" -> Phase4Log.say(ctx, Phase12Preload.configureNpp(arg))
                     // T15-4 item 3: the ABR rule-zero A/B switch (`p12abr:0` = BEFORE run,
                     // `p12abr:1` = AFTER run). Not debug-gated: it changes a measured
                     // behaviour for the before/after tables, not a security decision.

@@ -3,8 +3,8 @@ package dev.unifieddesktop.app
 import java.util.ArrayDeque
 
 /**
- * Phase-4 wire protocol (docs/PHASE4_PROTOCOL.md) - the exact mirror of pc/udreceiver's
- * protocol.rs. Frame: [u8 version][u8 channel][u8 flags][u8 res][u32 BE payload len] +
+ * Phase-4 wire protocol - the exact mirror of pc/udreceiver/src/protocol.rs, the PC-side
+ * copy of this protocol. Frame: [u8 version][u8 channel][u8 flags][u8 res][u32 BE payload len] +
  * payload. On-the-wire chunks are capped at 64 KiB; larger logical messages stream with
  * the MORE_FOLLOWS flag; the priority writer re-takes the channel decision before every
  * chunk so a small input/control frame never waits behind more than one chunk.
@@ -29,7 +29,7 @@ object Phase4Protocol {
     const val FLAG_KEEPALIVE_ECHO: Byte = 0b1
     const val FLAG_MORE_FOLLOWS: Byte = 0b10
 
-    /** Link-dead policy (docs/PHASE4_PROTOCOL.md): no inbound frame for this long = dead. */
+    /** Link-dead policy (see pc/udreceiver/src/protocol.rs): no inbound frame for this long = dead. */
     const val DEAD_TIMEOUT_MS = 15_000L
 
     /** Strict priority: input > control > video > bench (OPTIMIZATION 5). */

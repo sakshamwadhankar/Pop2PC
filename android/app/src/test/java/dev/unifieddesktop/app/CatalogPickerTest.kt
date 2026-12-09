@@ -8,11 +8,10 @@ import org.junit.Test
 import java.io.File
 
 /**
- * The D7 picker tests. [section7Table] is the real gate: the 11 names from section 7 of
- * docs/PHASE8_EXPECTED.md, read from the shipped assets/app_catalog.json with the same
- * CatalogLoader the app uses, checked for kind and rating. The synthetic table then covers
- * the ordering rules themselves. Ratings describe how the app runs on the phone, not whether
- * an installer exists.
+ * The D7 picker tests. [section7Table] is the real gate: the shipped
+ * assets/app_catalog.json read with the same CatalogLoader the app uses, checked for kind
+ * and rating. The synthetic table then covers the ordering rules themselves. Ratings
+ * describe how the app runs on the phone, not whether an installer exists.
  */
 class CatalogPickerTest {
 
@@ -35,22 +34,13 @@ class CatalogPickerTest {
     fun section7Table() {
         val apps = CatalogLoader.parse(catalogFile().readText())
         val expected = listOf(
-            "VS Code" to "builtin",
-            "Google Tasks" to "android",
-            "Zoom" to "android",
             "Excalidraw" to "web",
             "Photopea" to "web",
-            "xeyes" to "linux",
-            "xcalc" to "linux",
-            "Notepad++" to "windows",
-            "7-Zip" to "windows",
-            "Minesweeper" to "windows",
-            "Paint.NET" to "Not yet",
         )
         var passed = 0
         for ((name, want) in expected) {
             val app = apps.firstOrNull { it.name.equals(name, ignoreCase = true) }
-            assertNotNull("section 7 app missing from the catalog: $name", app)
+            assertNotNull("catalog app missing: $name", app)
             val pick = Catalog.pick(app!!)
             assertNotNull("$name has no version", pick)
             if (want == "Not yet") {
@@ -62,11 +52,12 @@ class CatalogPickerTest {
                 assertEquals("$name rating", Catalog.WORKS, pick.rating)
                 assertNotNull("$name must be offered", Catalog.pickUsable(app))
             }
-            println("SECTION7 ${passed + 1}/11 $name -> ${pick.kind} ${pick.rating}")
+            println("SECTION7 ${passed + 1}/${expected.size} $name -> ${pick.kind} ${pick.rating}")
             passed++
         }
-        assertEquals("section 7 rows passed", 11, passed)
-        println("SECTION7 $passed/11 PASS")
+        assertEquals("section 7 rows passed", expected.size, passed)
+        assertEquals("the shipped catalog holds only the two web apps", expected.size, apps.size)
+        println("SECTION7 $passed/${expected.size} PASS")
     }
 
     private data class Row(val label: String, val expected: String?, val versions: List<CatalogVersion>)

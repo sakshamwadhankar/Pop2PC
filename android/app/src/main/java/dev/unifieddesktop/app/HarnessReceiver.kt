@@ -5,14 +5,15 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Headless action channel for the phase-2 harness. Unlike the activity intent
+ * Headless action channel for the debug harness. Unlike the activity intent
  * (which needs the activity to be resumed) a manifest broadcast always reaches
- * the app process, so every T2..T6 flow can be driven with:
+ * the app process, so its flows can be driven with:
  *
- *   adb shell am broadcast -n dev.unifieddesktop.app/.HarnessReceiver --es phase2x wineboot
+ *   adb shell am broadcast -n dev.unifieddesktop.app/.HarnessReceiver --es phase4x <action>
  *
- * /proc/<pid>/exe and log evidence stay identical to the activity path because
- * both funnel into Phase2Dispatch.runX().
+ * The actions it accepts are phase11x, phase7x, phase4x and phase10x; each one
+ * funnels into its own dispatcher (Phase4Dispatch.runX() and friends), so
+ * /proc/<pid>/exe and log evidence stay identical to the activity path.
  */
 class HarnessReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -58,14 +59,5 @@ class HarnessReceiver : BroadcastReceiver() {
             Phase10Dispatch.runX(ctx.applicationContext, p10)
             return
         }
-        val p3 = intent.getStringExtra("phase3x")
-        if (p3 != null) {
-            android.util.Log.i("Phase3", "BROADCAST $p3")
-            Phase3Dispatch.runX(ctx.applicationContext, p3)
-            return
-        }
-        val what = intent.getStringExtra("phase2x") ?: return
-        android.util.Log.i("Phase2", "BROADCAST $what")
-        Phase2Dispatch.runX(ctx.applicationContext, what)
     }
 }

@@ -15,7 +15,7 @@ class StartMenuLayoutTest {
     private val taskbar = Theme.TASKBAR_H
 
     private fun checkDesktop(desktopH: Int) {
-        val rows = 7 // pinned 4 + VS Code + Google Tasks + Notepad++
+        val rows = 7 // more rows than the pinned tiles: enough to exercise the row arithmetic
         val top = StartMenuLayout.panelTop(desktopH, taskbar, rows)
         assertTrue("panel must not start above the desktop: top=$top", top >= 0)
         val bottom = top + StartMenuLayout.panelHeight(rows)

@@ -30,12 +30,10 @@
   <!-- HarnessActivity stays for the test commands; the debug manifest restores its
        LAUNCHER icon AND re-exports it (debug only). RELEASE BUILDS DO NOT EXPORT IT:
        an exported harness reachable by any installed app is an intent-extra code-exec
-       surface (audit B-138: phase3x=node:<js> reaches libnode.so with app privileges).
+       surface (audit B-138).
        HarnessReceiver stays the only test channel, and it is debug-only + DUMP-guarded. -->
   <activity android:name=".HarnessActivity" android:screenOrientation="landscape" android:exported="false"/>
   <activity android:name=".SelfTestActivity" android:exported="false"/>
-  <activity android:name=".Phase3CodeActivity" android:exported="false" android:screenOrientation="landscape"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"/>
   <!-- Phase 4 link: the foreground service owning the PC session (B-027/B-033/B-035). -->
   <service android:name=".Phase4LinkService"
            android:exported="false"

@@ -67,19 +67,6 @@ class AuditFixesTest {
         )
     }
 
-    // ------------------------------------------------------------------ X11 image compare
-
-    @Test
-    fun scratch_compare_matches_only_equal_lengths_and_bytes() {
-        val prev = byteArrayOf(1, 2, 3, 4, 5)
-        val scratch = byteArrayOf(1, 2, 3, 4, 5, 9, 9) // oversized reusable buffer
-        assertTrue(x11ImageUnchangedLen(prev, scratch, 5))
-        assertFalse(x11ImageUnchangedLen(prev, scratch, 4)) // partial len never matches
-        assertFalse(x11ImageUnchangedLen(null, scratch, 5))
-        scratch[2] = 9
-        assertFalse(x11ImageUnchangedLen(prev, scratch, 5))
-    }
-
     // ------------------------------------------------------------------ B-008 (c)
 
     @Test

@@ -1,27 +1,6 @@
 package dev.unifieddesktop.app
 
 /**
- * B-087: what an X11 shell window is called. It names the app that was asked for, or the
- * neutral desktop name when the window was opened without one.
- */
-object X11Title {
-    const val BASE = "X11 desktop"
-
-    fun title(appName: String?): String =
-        if (appName.isNullOrBlank()) BASE else "$BASE — $appName"
-
-    /**
-     * B-093: "Open any .exe" reuses the X11 frame, so it must rename it too. The program's
-     * base name is used ("Minesweeper.exe" -> "X11 desktop — Minesweeper"); a name that is
-     * only an extension falls back to the neutral desktop name.
-     */
-    fun exeTitle(fileName: String): String {
-        val stem = fileName.substringBeforeLast('.', fileName).trim()
-        return title(stem.ifEmpty { null })
-    }
-}
-
-/**
  * One launch decision. Pure data, so the App Center and the start menu use the same route
  * (B-083) and the route itself is unit-tested without Android.
  */
@@ -42,8 +21,6 @@ object OpenRoute {
             "files" -> OpenTarget("files", "Files")
             "browser" -> OpenTarget("browser", "Browser", url = v.fetch)
             "settings" -> OpenTarget("settings", "Settings")
-            "vscode" -> OpenTarget("vscode", "VS Code")
-            "x11" -> OpenTarget("x11", X11Title.title(app.name), catalogId = app.id)
             "android" -> OpenTarget(
                 "android", "Android app", url = v.fetch, guest = guest, catalogId = app.id,
             )
@@ -64,38 +41,6 @@ object AndroidOpen {
 
     fun browserFallback(t: OpenTarget): OpenTarget =
         t.copy(action = "browser", title = "Browser", url = playUrl(t))
-}
-
-/**
- * B-109: what the App Center may honestly do with an X11 catalog app. A record in
- * [Installed] is not the only proof: a winget install has an executable, and the shipped
- * Notepad++ portable is data in apps/npp. Pure so the decision is unit-tested without Wine
- * (the cold-boot half is phone-only).
- */
-object AppLaunch {
-    const val NOT_INSTALLED = "Not installed - Install?"
-
-    fun starting(name: String): String = "Starting $name..."
-
-    fun ready(name: String): String = "$name is ready"
-
-    /** True when this catalog app still needs its installer before Open can do anything. */
-    fun needsInstall(
-        id: String,
-        installedVersion: String,
-        wingetExe: Boolean,
-        portableNpp: Boolean,
-    ): Boolean = when (id) {
-        // These are shipped with the app (rootfs or the Phase-2 data zip).
-        "xeyes", "xcalc", "xmessage", "minesweeper" -> false
-        "notepadpp" -> installedVersion.isEmpty() && !wingetExe && !portableNpp
-        "sevenzip" -> installedVersion.isEmpty() && !wingetExe
-        else -> installedVersion.isEmpty() && !wingetExe
-    }
-
-    /** "X11 desktop — Notepad++" -> "Notepad++" for the Starting line. */
-    fun appName(title: String): String =
-        title.substringAfter("—", title).trim().ifEmpty { title.trim() }
 }
 
 /** D14: one first-run desktop shortcut. [app] is a [ShellRoot.App] name. */

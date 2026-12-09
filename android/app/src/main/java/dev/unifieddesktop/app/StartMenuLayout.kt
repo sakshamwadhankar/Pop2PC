@@ -30,23 +30,6 @@ object StartMenuLayout {
 
     fun panelHeight(rows: Int): Int = BASE_H + rows.coerceAtLeast(0) * ROW_H
 
-    /** Height of the "Imported" section label row (T15-3). */
-    const val IMPORTED_LABEL_H = 34
-
-    /**
-     * Extra panel height for the T15-3 Imported section: its label plus one row per import.
-     * Zero when the user has no imports, so the menu looks exactly as before.
-     */
-    fun importedExtra(imported: Int): Int =
-        if (imported <= 0) 0 else IMPORTED_LABEL_H + imported * ROW_H
-
-    /** Height of the "Windows programs" section label (shortcuts an installer created). */
-    const val WINDOWS_LABEL_H = 34
-
-    /** Extra panel height for the shortcut section (T15-3 MSI installs). */
-    fun windowsExtra(shortcuts: Int): Int =
-        if (shortcuts <= 0) 0 else WINDOWS_LABEL_H + shortcuts * ROW_H
-
     /** Top edge of the panel for a desktop of [desktopH] with a [taskbarH] taskbar. */
     fun panelTop(desktopH: Int, taskbarH: Int, rows: Int): Int =
         desktopH - taskbarH - EDGE - panelHeight(rows)

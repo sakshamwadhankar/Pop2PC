@@ -107,32 +107,8 @@ class FilesView(context: Context) : LinearLayout(context) {
         Theme.px(this, Theme.CAPTION)
         setPadding(10, 4, 10, 4)
     }
-    private var pickMode = false
-    private var onPick: ((File) -> Unit)? = null
     private var lastTapName: String? = null
     private var lastTapAt = 0L
-    private val pickHint = TextView(context).apply {
-        setTextColor(Theme.TEXT)
-        Theme.px(this, Theme.CAPTION)
-        maxLines = 1
-        ellipsize = android.text.TextUtils.TruncateAt.END
-    }
-    private val pickBanner = LinearLayout(context).apply {
-        orientation = HORIZONTAL
-        gravity = android.view.Gravity.CENTER_VERTICAL
-        setBackgroundColor(Theme.alpha(Theme.ACCENT, 42))
-        setPadding(10, 0, 6, 0)
-        addView(pickHint, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        addView(TextView(context).apply {
-            text = "Cancel"
-            setTextColor(Theme.ACCENT)
-            Theme.px(this, Theme.CAPTION)
-            setPadding(8, 0, 8, 0)
-            isClickable = true
-            setOnClickListener { cancelPick() }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        visibility = GONE
-    }
 
     init {
         orientation = VERTICAL
@@ -168,7 +144,6 @@ class FilesView(context: Context) : LinearLayout(context) {
         }
         addView(pathRow, LayoutParams(LayoutParams.MATCH_PARENT, 30))
         addView(shellDivider(context), LayoutParams(LayoutParams.MATCH_PARENT, 1))
-        addView(pickBanner, LayoutParams(LayoutParams.MATCH_PARENT, 28))
         val scroll = ScrollView(context).apply {
             isFillViewport = true
             addView(listBox)
@@ -181,31 +156,6 @@ class FilesView(context: Context) : LinearLayout(context) {
     }
 
     fun currentDir(): File = dir
-
-    /**
-     * Phase 13 step 8: the App Center's "Open a Windows program" opens this window in pick
-     * mode. Folders still navigate; a click on a .exe hands the file back and leaves pick mode.
-     */
-    fun pickFile(hint: String, onPicked: (File) -> Unit) {
-        pickMode = true
-        onPick = onPicked
-        pickHint.text = hint
-        pickBanner.visibility = android.view.View.VISIBLE
-        refresh()
-        status.text = "Folders open; choose a .exe file"
-    }
-
-    fun cancelPick() {
-        if (!pickMode) return
-        clearPick()
-        say("pick cancelled")
-    }
-
-    private fun clearPick() {
-        pickMode = false
-        onPick = null
-        pickBanner.visibility = android.view.View.GONE
-    }
 
     fun refresh() {
         listBox.removeAllViews()
@@ -267,14 +217,6 @@ class FilesView(context: Context) : LinearLayout(context) {
                             refresh()
                             say("selected ${f.name} (double-click to open)")
                         }
-                    } else if (pickMode) {
-                        if (!f.name.lowercase().endsWith(".exe")) {
-                            say("Choose a .exe file")
-                            return@setOnClickListener
-                        }
-                        val cb = onPick
-                        clearPick()
-                        cb?.invoke(f)
                     } else {
                         selected = f
                         refresh()
@@ -418,12 +360,8 @@ object FilesDispatch {
  * Browser: a WebView with an address bar (typed with the PC keyboard), back/forward/reload
  * and a status line. The B-039 probe logs what each keyboard route does, so the working
  * route is a fact in logcat, not a guess.
- *
- * With [codeServer] = true this is the **VS Code window**: it loads the running
- * code-server over loopback (B-108: per-start password; the window is given the session
- * cookie before its first load) and opens a workspace through the `?folder=` deep link.
  */
-class BrowserView(context: Context, private val codeServer: Boolean = false) :
+class BrowserView(context: Context) :
     LinearLayout(context), ShellTextContent {
 
     /** One tab keeps its own address history; the visible WebView is reused when tabs switch. */
@@ -489,7 +427,7 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
         // desktop UA is another fingerprint mismatch.
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
-        // The Phase-3 settings that rendered code-server (B-065); media + file-access parity.
+        // Media + file-access parity with the Gecko engine (B-065).
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.mediaPlaybackRequiresUserGesture = false
@@ -519,23 +457,15 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
     /** True once a page carrying the injected shim has been served on this WebView. */
     @Volatile private var shimServed = false
 
-    /** code-server deep-link state (only used when [codeServer]). */
-    private var serverPort = 0
-    private var pendingFolder: String? = null
-    /** B-108: the `code-server-session` value for this window, from the app's own login. */
-    private var serverCookie: String? = null
-
     val web: WebView = @SuppressLint("SetJavaScriptEnabled") KeyWebView(context).apply {
         android.util.Log.i("Phase6", "BROWSER density ctx=" +
             context.resources.displayMetrics.density + " dpi=" +
             context.resources.displayMetrics.densityDpi)
-        setBackgroundColor(if (codeServer) Color.WHITE else Theme.SURFACE)
+        setBackgroundColor(Theme.SURFACE)
         applyFallbackPosture(settings)
         // B-082: Play Store sends an Android WebView to intent://, which this Browser cannot
         // load. A desktop Chrome UA keeps it on https (and gives sites their desktop page).
-        if (!codeServer) {
-            settings.userAgentString = desktopUa
-        }
+        settings.userAgentString = desktopUa
         isFocusable = true
         isFocusableInTouchMode = true
         webViewClient = object : WebViewClient() {
@@ -556,7 +486,7 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
             }
 
             override fun onPageFinished(v: WebView?, url: String?) {
-                if (!codeServer && pendingStartPage) {
+                if (pendingStartPage) {
                     // loadDataWithBaseURL reports an about:blank finish before the data page;
                     // only the real start page consumes the pending flag.
                     if (url == "about:blank") return
@@ -569,14 +499,14 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
                     }
                     return
                 }
-                if (!codeServer && url == "https://www.google.com/" &&
+                if (url == "https://www.google.com/" &&
                     tabs[activeTab].url.isBlank()
                 ) return
                 status.text = when {
                     url.isNullOrBlank() || url == "about:blank" || url.startsWith("data:") -> ""
                     else -> "loaded $url"
                 }
-                if (!codeServer && !url.isNullOrBlank() && url != "about:blank" &&
+                if (!url.isNullOrBlank() && url != "about:blank" &&
                     !url.startsWith("data:") && pendingTab == activeTab
                 ) {
                     val tab = tabs[activeTab]
@@ -586,7 +516,7 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
                     address.setText(url)
                     // T14-3 item 4: push the cookie jar to disk here too - a page-load
                     // boundary is the safest moment a process could die after.
-                    if (!codeServer) android.webkit.CookieManager.getInstance().flush()
+                    android.webkit.CookieManager.getInstance().flush()
                     refreshTabs()
                 }
                 v?.evaluateJavascript(
@@ -595,38 +525,24 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
                         "document.addEventListener('keydown',function(e){window.__udKeys.push(e.key);});" +
                         "return 'probe-installed';})()", null
                 )
-                // B-065: if a caller only set a pending folder, open it with the documented
-                // deep link. Only once: pendingFolder is cleared before the navigation.
-                val folder = pendingFolder
-                if (codeServer && folder != null && serverPort > 0 && url?.contains("folder=") != true) {
-                    pendingFolder = null
-                    val deep = "http://127.0.0.1:$serverPort/?folder=" +
-                        android.net.Uri.encode(folder, "/")
-                    status.text = "opening folder"
-                    android.util.Log.i("Phase6", "VSCODE folder $deep")
-                    v?.loadUrl(deep)
-                }
             }
         }
         setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            if (!codeServer) {
-                status.text = "downloading..."
-                Thread({
-                    val result = BrowserDownloads.save(
-                        context, url, userAgent, contentDisposition, mimeType
-                    )
-                    post { status.text = result }
-                    android.util.Log.i("Phase6", "BROWSER download $result")
-                }, "ud-download").start()
-            }
+            status.text = "downloading..."
+            Thread({
+                val result = BrowserDownloads.save(
+                    context, url, userAgent, contentDisposition, mimeType
+                )
+                post { status.text = result }
+                android.util.Log.i("Phase6", "BROWSER download $result")
+            }, "ud-download").start()
         }
     }
 
     // ---- B-132: the engine ---------------------------------------------------
     //
-    // The user-facing Browser runs GeckoView (real Firefox, persistent profile). VS Code
-    // stays on the WebView (code-server's EditContext input route and cookies are proven
-    // there), and the WebView is the automatic fallback whenever GeckoView cannot init.
+    // The user-facing Browser runs GeckoView (real Firefox, persistent profile). The
+    // WebView is the automatic fallback whenever GeckoView cannot init.
     @Volatile private var geckoSession: GeckoSession? = null
     private var geckoCanBack = false
     private var geckoCanForward = false
@@ -638,7 +554,6 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
     private val usingGecko: Boolean get() = geckoActive
 
     private fun tryGecko(): GeckoView? {
-        if (codeServer) return null
         val decision = Phase14BrowserPolicy.engine(
             Phase14BrowserPolicy.isArm64(java.util.Arrays.asList(*android.os.Build.SUPPORTED_ABIS)),
             GeckoEngine.initFailed,
@@ -698,15 +613,13 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
             geckoSession = null
             addView(web, index, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
             web.setBackgroundColor(Theme.SURFACE)
-            if (!codeServer) {
-                // status is already attached from init; only the engine view was swapped.
-                if (url.isNotBlank()) {
-                    pendingTab = activeTab
-                    pendingStartPage = false
-                    web.loadUrl(url)
-                } else {
-                    loadStartPage()
-                }
+            // status is already attached from init; only the engine view was swapped.
+            if (url.isNotBlank()) {
+                pendingTab = activeTab
+                pendingStartPage = false
+                web.loadUrl(url)
+            } else {
+                loadStartPage()
             }
             android.util.Log.i("Phase6", "B132 engine FALLBACK webview why=$why url=$url")
             status.text = "browser engine fallback (see log)"
@@ -1018,55 +931,41 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
     init {
         orientation = VERTICAL
         setBackgroundColor(Theme.SURFACE)
-        // Phase 13: the address bar belongs to the Browser only. The VS Code window is the
-        // code-server page itself; showing a blue Chrome toolbar under the shell title bar
-        // (the 04:37 AFTER capture) is exactly the chrome the audit wants gone.
-        if (!codeServer) {
-            addView(tabStrip, LayoutParams(LayoutParams.MATCH_PARENT, 32))
-            addView(shellDivider(context), LayoutParams(LayoutParams.MATCH_PARENT, 1))
-            val bar = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(6, 4, 6, 4)
-                addView(DeskIconButton(context, DeskIcon.LEFT, "Back") { back() }, LayoutParams(30, 28))
-                addView(DeskIconButton(context, DeskIcon.RIGHT, "Forward") { forward() }, LayoutParams(30, 28))
-                addView(DeskIconButton(context, DeskIcon.RELOAD, "Reload") { engineReload() }, LayoutParams(30, 28))
-                addView(address, LayoutParams(0, 28, 1f).apply { marginStart = 4 })
-                addView(shellButton(context, "Go", primary = true) { go() }, LayoutParams(56, 28).apply {
-                    marginStart = 6
-                })
-            }
-            addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, 36))
-            addView(shellDivider(context), LayoutParams(LayoutParams.MATCH_PARENT, 1))
+        addView(tabStrip, LayoutParams(LayoutParams.MATCH_PARENT, 32))
+        addView(shellDivider(context), LayoutParams(LayoutParams.MATCH_PARENT, 1))
+        val bar = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(6, 4, 6, 4)
+            addView(DeskIconButton(context, DeskIcon.LEFT, "Back") { back() }, LayoutParams(30, 28))
+            addView(DeskIconButton(context, DeskIcon.RIGHT, "Forward") { forward() }, LayoutParams(30, 28))
+            addView(DeskIconButton(context, DeskIcon.RELOAD, "Reload") { engineReload() }, LayoutParams(30, 28))
+            addView(address, LayoutParams(0, 28, 1f).apply { marginStart = 4 })
+            addView(shellButton(context, "Go", primary = true) { go() }, LayoutParams(56, 28).apply {
+                marginStart = 6
+            })
         }
+        addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, 36))
+        addView(shellDivider(context), LayoutParams(LayoutParams.MATCH_PARENT, 1))
         addView(if (usingGecko) geckoView!! else web, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         // Phase 11 D-e: document-start shim pages reach us through this on every page.
         // Gecko has no WebView JavascriptInterface; the shim stays on the WebView engine
         // (its camtest page still renders, the bridge just has no counterpart there).
         web.addJavascriptInterface(udBridge, "UdBridge")
-        if (!codeServer) {
-            // A dark Google-style start page: a fresh Browser used to be a full white window.
-            web.setBackgroundColor(Theme.SURFACE)
-            loadStartPage()
-        }
-        if (!codeServer) addView(status)
+        // A dark Google-style start page: a fresh Browser used to be a full white window.
+        web.setBackgroundColor(Theme.SURFACE)
+        loadStartPage()
+        addView(status)
         // Enter from the PC keyboard must navigate, not insert a newline into the address.
         address.setOnKeyListener { _, code, e ->
             if (code == android.view.KeyEvent.KEYCODE_ENTER && e.action == android.view.KeyEvent.ACTION_DOWN) {
                 go(); true
             } else false
         }
-        // B-075: open the window before code-server is up and it must still work. Start the
-        // server (or reuse a healthy one), then load the page; the title shows the wait.
-        if (codeServer) {
-            status.text = "Starting VS Code..."
-            post { ensureCodeServer(defaultCodeFolder()) }
-        }
     }
 
     /** Rebuild the tab strip after a tab is added, closed, switched or finishes loading. */
     private fun refreshTabs() {
-        if (codeServer) return
         tabStrip.removeAllViews()
         for ((i, tab) in tabs.withIndex()) {
             val item = LinearLayout(context).apply {
@@ -1192,7 +1091,7 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
 
     /** Ctrl+T/W/L/Tab, F5 and Ctrl +/-/0 from the PC keyboard. */
     fun handleShortcut(down: Boolean, keyCode: Int, meta: Int): Boolean {
-        if (codeServer || !down) return false
+        if (!down) return false
         val ctrl = (meta and (KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or
             KeyEvent.META_CTRL_RIGHT_ON)) != 0
         val shift = (meta and KeyEvent.META_SHIFT_ON) != 0
@@ -1225,38 +1124,6 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
         status.text = "zoom ${settings.textZoom}%"
     }
 
-    /** The Phase-3 workspace code-server serves; the window opens this when nothing is given. */
-    fun defaultCodeFolder(): String {
-        val f = java.io.File(Phase3Native.dir(context), "workspace")
-        // B-106: code-server shows "Workspace does not exist" if the folder is missing.
-        f.mkdirs()
-        return f.absolutePath
-    }
-
-    /**
-     * B-075: make sure code-server is running, then load the page. A healthy
-     * session is reused; otherwise the server is started on a worker thread (the window stays
-     * responsive and says "Starting VS Code..."). Waits at most [CodeServerGate.MAX_MS];
-     * logs every step.
-     */
-    fun ensureCodeServer(folder: String = defaultCodeFolder()) {
-        status.text = "Starting VS Code..."
-        Thread({
-            // B3/Phase 12: the same guarded start is used by the optional desktop pre-warm,
-            // so a click here cannot race a pre-warm into two code-server processes.
-            // T15-1: pass a status callback so the user sees download progress (fresh install).
-            val r = CodeServerWarm.ensureRunning(context) { msg ->
-                post { status.text = msg }
-            }
-            if (!r.ok) {
-                post { status.text = "VS Code setup failed — check your connection and try again" }
-                return@Thread
-            }
-            serverCookie = r.cookie
-            post { openCodeServer(folder) }
-        }, "p7-cs-gate").start()
-    }
-
     fun go() {
         val typed = address.text.toString().trim()
         if (typed.isEmpty()) return
@@ -1283,42 +1150,6 @@ class BrowserView(context: Context, private val codeServer: Boolean = false) :
     fun openUrl(url: String) {
         address.setText(url)
         go()
-    }
-
-    /**
-     * Load the running code-server over loopback and open [folder] through the
-     * `?folder=` deep link. B-108: the per-start password is only used by the app's own
-     * POST /login; the resulting session cookie is put into the WebView's CookieManager
-     * before the first load, so the page never sees a password in a URL.
-     */
-    fun openCodeServer(folder: String): String {
-        val f = Phase3Server.sessionFile(context)
-        if (!f.isFile) return "code-server not started (no session file)"
-        var port = -1
-        f.useLines { ls ->
-            for (l in ls) {
-                if (l.startsWith("port=")) port = l.substringAfter('=').trim().toIntOrNull() ?: -1
-            }
-        }
-        if (port <= 0) return "bad session file"
-        serverPort = port
-        pendingFolder = null
-        android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-        val cookie = serverCookie ?: Phase3Server.cookieFor(context, port)
-        if (cookie != null) {
-            // Host-scoped copy of the cookie the app got from POST /login. The value is
-            // not logged; only whether it was applied.
-            android.webkit.CookieManager.getInstance().setCookie(
-                "http://127.0.0.1:$port/",
-                "code-server-session=$cookie; Path=/; HttpOnly"
-            )
-            android.webkit.CookieManager.getInstance().flush()
-        }
-        val deep = "http://127.0.0.1:$port/?folder=" + android.net.Uri.encode(folder, "/")
-        status.text = "loading code-server :$port"
-        web.loadUrl(deep)
-        android.util.Log.i("Phase6", "VSCODE load :$port folder=$folder cookie=${cookie != null}")
-        return "load :$port folder=$folder"
     }
 
     fun addressText(): String = address.text.toString()
@@ -1515,21 +1346,6 @@ object BrowserDownloads {
 }
 
 /**
- * B-075's decision, pure so it is unit-tested: reuse a code-server session only when its
- * recorded port answers /healthz with 200; otherwise start one (waiting up to [MAX_MS]).
- */
-object CodeServerGate {
-    const val POLL_MS = 500L
-    const val MAX_MS = 90_000L
-
-    fun needsStart(sessionUsable: Boolean, healthCode: Int): Boolean =
-        !sessionUsable || healthCode != 200
-
-    fun expired(startedMs: Long, nowMs: Long, maxMs: Long = MAX_MS): Boolean =
-        nowMs - startedMs >= maxMs
-}
-
-/**
  * The B-039/B-128 key-routing decision, pure so it is unit-tested: which route one PC key
  * event takes. Printable characters go through Chromium's own input connection (the IME
  * route an EditContext accepts); everything else stays a real key event so shortcuts keep
@@ -1603,10 +1419,10 @@ class KeyWebView(context: Context) : WebView(context) {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // B-039 (found 19:12): VS Code 1.141's editor is an EditContext, not a textarea. Raw
-        // keydowns reach the page (Ctrl+P opens Quick Open, the New File box takes text), but
-        // Monaco's editor never inserts a character from them; the IME route (commitText) is
-        // what an EditContext accepts. So printable characters go through the input connection
+        // B-039: some web editors (e.g. a Monaco/EditContext-based editor) are an
+        // EditContext, not a textarea. Raw keydowns reach the page, but such an editor
+        // never inserts a character from them; the IME route (commitText) is what an
+        // EditContext accepts. So printable characters go through the input connection
         // only - never both, or a textarea would get each char twice - while Ctrl/Alt
         // shortcuts, Enter, Backspace, Tab and arrows stay real key events (Ctrl+S, Ctrl+P
         // keep working). The decision is KeyRoute (unit-tested); the code below executes it.
@@ -1626,7 +1442,7 @@ class KeyWebView(context: Context) : WebView(context) {
                     android.util.Log.i("Phase6", "B039 route=ime ch='$ch' ic=${ic.javaClass.simpleName}")
                     return true
                 }
-                // B-078: older VS Code exposed no InputConnection for the EditContext
+                // B-078: some editors exposed no InputConnection for the EditContext
                 // (ic=null after the editor got the focus), so PC text died here. Drive the
                 // page's own insertText instead - the same operation the IME performs one
                 // layer up - one character per PC key press.

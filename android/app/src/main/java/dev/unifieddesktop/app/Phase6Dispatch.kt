@@ -23,7 +23,6 @@ import java.util.concurrent.atomic.AtomicReference
  *   p6:newfolder               Files window: create a folder, then list
  *   p6:rename:<name>           Files window: rename the selected entry
  *   p6:url:<url>               Browser: set the address bar and load
- *   p6:vscode[:folder]         VS Code window: log in to code-server, open the folder
  *   p6:probe:<text>            B-039 keyboard-route probe into the live page (DOM probe)
  *   p6:keys                    the page's recorded keydown list (DOM probe)
  *   p6:key:<code>[:<meta>]     one PC key through the real shell key path (browser shortcuts)
@@ -89,9 +88,7 @@ object Phase6Dispatch {
                     "install" -> ac.installSelected()
                     "run" -> ac.openSelected()
                     "uninstall" -> ac.uninstallSelected()
-                    "exe" -> ac.runExe(x)
                     "installed" -> ac.showInstalledTab()
-                    "pick" -> ac.pickWindowsProgram()
                     else -> "unknown appcenter [$sub]"
                 }
             }
@@ -100,32 +97,6 @@ object Phase6Dispatch {
             "rects" -> s.model.all().joinToString(" ") { w ->
                 "id=${w.id} title=\"${w.title}\" rect=${w.rect().joinToString(",")} focused=${w.id == s.model.focusedId}"
             }
-            // T15-3 import harness: list / fetch a URL / launch, so the phone proofs can drive
-            // the same code the UI buttons call.
-            "imports" -> ImportedApps.read(ctx).joinToString(" | ") { e ->
-                "${e.name} kind=${e.kind} sha=${e.sha256.take(12)} file=${e.file} exe=${e.exe} src=${e.source}"
-            }.ifEmpty { "(none)" }
-            "importurl" -> {
-                val u = arg.trim()
-                Thread {
-                    val r = ImportedApps.importFromUrl(ctx, u) { line -> P7Log.say(ctx, "IMPORT $line") }
-                    P7Log.say(ctx, "IMPORT cmd url -> ${r.message}")
-                }.start()
-                "importing $u"
-            }
-            "importlaunch" -> {
-                val e = ImportedApps.read(ctx).firstOrNull {
-                    it.name.equals(arg.trim(), ignoreCase = true) || it.sha256.startsWith(arg.trim())
-                }
-                if (e == null) "no import [${arg.trim()}]" else s.launchImported(e)
-            }
-            "importpick" -> {
-                val ok = Phase5Dispatch.session()?.sendControl("import-pick") == true
-                "import-pick sent=$ok"
-            }
-            "shortcuts" -> Phase2Wine.startMenuShortcuts(ctx).joinToString(" | ") { (n, f) ->
-                "$n -> ${f.name}"
-            }.ifEmpty { "(none)" }
             // B-083: fixed + real installed-app rows, and the shared launch route by id.
             "menurows" -> s.menuRows()
             "openid" -> s.openCatalogApp(arg.trim())
@@ -170,25 +141,12 @@ object Phase6Dispatch {
                 )
                 "stats requested (see Phase11Cam log)"
             }
-            // B-086 diagnostics: read the live prefix's Uninstall tree.
-            "regquery" -> try {
-                val text = Phase2Wine.queryUninstallRegistry(ctx)
-                val products = MsiProductCode.parseRegQuery(text)
-                "regquery bytes=${text.length} products=${products.size} " +
-                    products.joinToString(";") { "${it.code}=${it.displayName}" }
-            } catch (t: Throwable) {
-                android.util.Log.e("Phase6", "regquery fail", t)
-                P7Log.say(ctx, "P6DISPATCH regquery fail ${t.stackTraceToString()}")
-                "regquery fail ${t.javaClass.name}: ${t.message}"
-            }
             "open" -> {
                 val app = when {
                     arg.lowercase() == "files" -> ShellRoot.App.FILES
                     arg.lowercase() == "browser" -> ShellRoot.App.BROWSER
                     arg.lowercase() == "settings" -> ShellRoot.App.SETTINGS
                     arg.lowercase() == "test" -> ShellRoot.App.TEST
-                    arg.lowercase() == "x11" -> ShellRoot.App.X11
-                    arg.lowercase() == "vscode" -> ShellRoot.App.VSCODE
                     arg.lowercase() == "appcenter" -> ShellRoot.App.APPCENTER
                     arg.lowercase().startsWith("android") -> ShellRoot.App.ANDROID
                     else -> return "unknown app [$arg]"
@@ -198,12 +156,6 @@ object Phase6Dispatch {
                 val guest = arg.substringAfter(' ', "").trim().ifEmpty { null }
                 val f = s.openApp(app, guest)
                 "opened ${app.title()} id=${f.win.id} rect=${f.win.rect().joinToString(",")} ${s.stats()}"
-            }
-            // B-077 proof: force the X11 frame connection to drop and reconnect on the worker.
-            "x11reconnect" -> {
-                val c = s.x11Content() ?: return "no X11 window"
-                c.requestReconnect()
-                "x11 reconnect requested"
             }
             "menu" -> { s.toggleStartMenu(); "startMenu=${s.startMenuOpen()}" }
             "close" -> {
@@ -228,15 +180,6 @@ object Phase6Dispatch {
                 b.address.setText(arg)
                 b.go()
                 "url=$arg ${b.pageText()}"
-            }
-            // B-065: open (or re-open) the VS Code window and log in to code-server.
-            "vscode" -> {
-                val f = s.openApp(ShellRoot.App.VSCODE)
-                val b = f.content as BrowserView
-                val folder = if (arg.isNotEmpty()) arg else b.defaultCodeFolder()
-                // B-075: starts code-server first when it is not running, then loads the page.
-                b.ensureCodeServer(folder)
-                "vscode starting/loading folder=$folder"
             }
             ProbeCommands.PAGE -> {
                 val b = browser(s)
@@ -284,37 +227,6 @@ object Phase6Dispatch {
                     null
                 )
                 "jsb64 sent (see P11CAMSTATS log)"
-            }
-            // Run JavaScript in the VS Code/Browser page and log the result. Debug-only, used
-            // to find where DOM focus is (Monaco's hidden textarea) when a key event reaches
-            // the WebView but no editor accepts it (B-039 trace, 19:0x).
-            "js" -> {
-                val f = s.openApp(ShellRoot.App.VSCODE)
-                val b = f.content as? BrowserView ?: return "window is not a browser"
-                b.web.evaluateJavascript(arg) { v -> android.util.Log.i("Phase6", "JS ${v}") }
-                "js sent"
-            }
-            // Fixed JS, no quoting through the device shell: list the page's textareas, then
-            // focus Monaco's hidden input so PC keys land in the editor, not in the chat box.
-            "jsareas" -> {
-                val f = s.openApp(ShellRoot.App.VSCODE)
-                val b = f.content as? BrowserView ?: return "window is not a browser"
-                b.web.evaluateJavascript(
-                    "Array.from(document.querySelectorAll('textarea')).map(function(t){" +
-                        "return t.className}).join('|')"
-                ) { v -> android.util.Log.i("Phase6", "JSAREAS ${v}") }
-                "jsareas sent"
-            }
-            "jsfocus" -> {
-                val f = s.openApp(ShellRoot.App.VSCODE)
-                val b = f.content as? BrowserView ?: return "window is not a browser"
-                b.web.evaluateJavascript(
-                    "(function(){var t=document.querySelectorAll('textarea');var n=0;" +
-                        "for(var i=0;i<t.length;i++){var c=t[i].className||'';" +
-                        "if(c.indexOf('inputarea')>=0||c.indexOf('monaco')>=0){t[i].focus();n++;}}" +
-                        "return n+':'+(document.activeElement.className||document.activeElement.tagName);})()"
-                ) { v -> android.util.Log.i("Phase6", "JSFOCUS ${v}") }
-                "jsfocus sent"
             }
             "settings" -> SettingsDispatch.text().replace("\n", " | ")
             // Draw the live desktop surface (the real ShellRoot view hierarchy, exactly what the

@@ -11,7 +11,7 @@ import java.util.Locale
  * on DEBUG builds only, is appended to the app-private `files/p7.log` (read with
  * `run-as dev.unifieddesktop.app`).
  *
- * Audit B-139b: P7Log sits on hot paths (every shell click, every X11 key, guest logs), so
+ * Audit B-139b: P7Log sits on hot paths (every shell click, every key, guest logs), so
  * release builds never touch the filesystem or build the stamp string here; the phone
  * evidence the coder needs still comes from debug builds.
  */

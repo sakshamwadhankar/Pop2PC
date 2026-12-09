@@ -119,8 +119,8 @@ class Phase5Desktop(
                 }
                 // The shell must render at the desktop's own scale (1.0): building it with the
                 // activity context uses the phone's density (up to 480 = 3x), which makes every
-                // sp-sized part (taskbar, WebView, code-server) 2-3x too large on a 1920x1080
-                // PC-size desktop (owner report + ph-vscode-max1.png, 2026-10-19).
+                // sp-sized part (taskbar, WebView) 2-3x too large on a 1920x1080 PC-size
+                // desktop (owner report, 2026-10-19).
                 val config = android.content.res.Configuration(context.resources.configuration)
                 config.densityDpi = DPI
                 // B-066 round 3: the configuration override fixed the shell's own sp text but the
@@ -143,10 +143,6 @@ class Phase5Desktop(
                 pres = p
                 running = true
                 android.util.Log.i(TAG, "shell presentation shown on display ${d.display.displayId}")
-                // D21 (audit docs-truth fix): Wine warm-up runs here by default, gated by
-                // the D21 usage condition inside Phase12Preload; `p12warm` only forces or
-                // switches its mode.
-                Phase12Preload.start(context)
                 return true
             } catch (t: Throwable) {
                 last = t

@@ -7,7 +7,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 
 /**
- * Phase 13: the user's Quality choice (docs/UX_AUDIT.md). The desktop/VirtualDisplay size is
+ * Phase 13: the user's Quality choice. The desktop/VirtualDisplay size is
  * fixed for a session (D22); the choice only changes the encoder's bitrate and frame rate.
  * `Auto` keeps the Phase-5 defaults; the governor still steps fps/bitrate down when the phone
  * gets hot. Sharp spends more bits per frame at 30 fps; Smooth keeps 60 fps.

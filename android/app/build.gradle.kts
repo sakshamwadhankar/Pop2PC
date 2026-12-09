@@ -20,12 +20,10 @@ android { namespace = "dev.unifieddesktop.app"
     // injection - the release build must not even compile the flag in.
     buildFeatures { buildConfig = true }
     defaultConfig { applicationId = "dev.unifieddesktop.app"; minSdk = 29; targetSdk = 36; versionCode = 1; versionName = "1.0.0" }
-    // libbox64.so must be extracted to nativeLibraryDir so it can be executed (C1: only
-    // files from nativeLibraryDir run; everything else is data).
+    // Native libraries (the engine, GeckoView) are extracted to nativeLibraryDir at install.
+    // Kept as is in the 2026-12-09 cleanup; change it only with measured size and start-time numbers.
     packaging { jniLibs { useLegacyPackaging = true } }
-    // Phase 12 A5: a phone never needs the other ABI's translator/Node binaries (82 MB of
-    // libnode alone). Keep a universal APK for adb testing and produce per-ABI APKs for
-    // real installs and Play delivery.
+    // Per-ABI APKs keep each phone's install small; the universal APK stays for adb testing.
     splits {
         abi {
             isEnable = true
@@ -59,7 +57,6 @@ android { namespace = "dev.unifieddesktop.app"
 }
 dependencies {
     implementation(project(":engine"))
-    implementation("org.tukaani:xz:1.10")
     // B-136 (d): NotificationCompat.MediaStyle for the session-audio notification; the
     // MediaStyle binding to the active MediaSession is what raises the session's priority
     // so background media-volume commands are honoured. Apache-2.0, THIRD_PARTY.md.

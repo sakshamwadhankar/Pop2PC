@@ -15,7 +15,7 @@ import java.util.GregorianCalendar
 import java.util.TimeZone
 
 /**
- * Phase-4 crypto (docs/PHASE4_PROTOCOL.md, D16: standard constructions only):
+ * Phase-4 crypto (D16: standard constructions only):
  * - a self-signed ECDSA P-256 X.509 cert for the phone (built here because the platform
  *   has no public X.509 generator; the DER composition is structure, the signature is
  *   the platform's SHA256withECDSA): EKU serverAuth(+clientAuth), KU digitalSignature,

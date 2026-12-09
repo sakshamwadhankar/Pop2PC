@@ -5,7 +5,7 @@ import android.widget.TextView
 import android.util.TypedValue
 
 /**
- * Phase 13 design tokens (docs/UX_AUDIT.md section 2): one palette and one scale for the
+ * Phase 13 design tokens: one palette and one scale for the
  * desktop shell. Sizes are **desktop pixels**: the shell runs on a 1920x1080 virtual display
  * at 160 dpi, so 1 dp = 1 px = the Windows 100 % size the audit asks for (D9).
  *

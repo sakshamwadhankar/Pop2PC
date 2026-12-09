@@ -195,52 +195,6 @@ class HarnessActivity : Activity() {
             main.postDelayed({ runSmoke(i.getIntExtra("duration", 10)) }, 500)
             return
         }
-        // Phase 2 T2: box64 from our APK: --version, then a pure-syscall x86-64 guest.
-        if (i?.getBooleanExtra("box64ver", false) == true) {
-            main.postDelayed({ Phase2Box64.runVersion(this) }, 500)
-            return
-        }
-        if (i?.getBooleanExtra("box64test", false) == true) {
-            main.postDelayed({
-                Phase2Box64.runVersion(this)
-                Phase2Box64.runGuest(this)
-                Phase2Box64.say("PHASE2_T2_DONE")
-                writePhase2Log()
-            }, 500)
-            return
-        }
-        // Phase 2 T3: bring x86-64 runtime as data (locked Debian debs, Wine, bundle, NPP).
-        if (i?.getStringExtra("phase2fetch") != null) {
-            val what = i!!.getStringExtra("phase2fetch")!!
-            Thread({
-                try {
-                    when (what) {
-                        "runtime" -> Phase2Data.fetchRuntime(this)
-                        "wine" -> Phase2Data.fetchWine(this)
-                        "bundle" -> Phase2Data.fetchBundle(this)
-                        "npp" -> Phase2Data.fetchNpp(this)
-                        "all" -> {
-                            Phase2Data.fetchAll(this)
-                        }
-                    }
-                    Phase2Data.say("PHASE2_T3_DONE what=$what")
-                } catch (t: Throwable) {
-                    Phase2Data.say("PHASE2_T3_FAIL what=$what $t")
-                }
-                Phase2Data.writeLog(this)
-            }, "phase2-t3").start()
-            return
-        }
-        // Phase 2 T4/T5/T6 actions: tmp proof, Xvfb, captures, xeyes, wine, typing.
-        if (i?.getStringExtra("phase2x") != null) {
-            Phase2Dispatch.runX(this, i!!.getStringExtra("phase2x")!!)
-            return
-        }
-        // Phase 3: full-speed tools (node/code-server from nativeLibraryDir).
-        if (i?.getStringExtra("phase3x") != null) {
-            Phase3Dispatch.runX(this, i!!.getStringExtra("phase3x")!!)
-            return
-        }
         if (i?.getBooleanExtra("selftest", false) == true) {
             main.postDelayed({ runSelfTest(i.getIntExtra("caps", 4)) }, 800)
             return
@@ -264,15 +218,6 @@ class HarnessActivity : Activity() {
             say("Self-test activity launch requested on display $displayId")
         } catch (t: Throwable) { say("ERROR self-test launch: $t") }
         for (n in 1..caps) main.postDelayed({ capture() }, 1000L * n)
-    }
-
-    private fun writePhase2Log() {
-        try {
-            val dir = File(filesDir, "phase2"); dir.mkdirs()
-            FileOutputStream(File(dir, Phase2Box64.LOG_NAME)).use { out ->
-                out.write(Phase2Box64.logText().toByteArray(Charsets.UTF_8))
-            }
-        } catch (_: Throwable) { }
     }
 
     private fun currentDisplayId(): Int? = HarnessState.display?.display?.displayId

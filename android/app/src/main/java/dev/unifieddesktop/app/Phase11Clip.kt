@@ -11,10 +11,9 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Phase 11 D-c: text clipboard, phone half.
  *
- * The Android clipboard IS our desktop clipboard for WebView windows (VS Code and friends
- * paste/copy through it), and the X11 bridge (Notepad++) reads the same text from here.
- * Both directions are hash-guarded against an echo loop; nothing logs clipboard contents,
- * only the byte length and a SHA-256 prefix.
+ * The Android clipboard IS our desktop clipboard for WebView windows (they paste/copy
+ * through it). Both directions are hash-guarded against an echo loop; nothing logs
+ * clipboard contents, only the byte length and a SHA-256 prefix.
  *
  * Wire format (CH_CLIP): the UTF-8 bytes of the text, at most 1 MiB (Phase4Protocol caps a
  * logical message at 1 MiB, so one text never needs its own length prefix).
@@ -57,13 +56,11 @@ object Phase11Clip {
         appCtx = c
         m.addPrimaryClipChangedListener(listener)
         registered = true
-        Phase11X11Clip.start(c)
         Phase4Log.say(c, "P11CLIP start (Android clipboard <-> CH_CLIP)")
     }
 
     fun stop(ctx: Context) {
         if (!registered) return
-        Phase11X11Clip.stop()
         try { cm?.removePrimaryClipChangedListener(listener) } catch (_: Throwable) {}
         cm = null
         send = null
@@ -77,13 +74,6 @@ object Phase11Clip {
         if (payload.isEmpty() || payload.size > MAX_BYTES) return
         val copy = payload.copyOf()
         main.post { applyRemote(copy) }
-    }
-
-    /** An X11 selection text arrived from the X11 clipboard bridge (bridge thread). */
-    fun onX11(payload: ByteArray) {
-        if (payload.isEmpty() || payload.size > MAX_BYTES) return
-        val copy = payload.copyOf()
-        main.post { applyRemote(copy, "X11") }
     }
 
     /**
@@ -120,7 +110,6 @@ object Phase11Clip {
         try {
             m.setPrimaryClip(ClipData.newPlainText("unified-desktop", text))
             lastHash.set(hash(bytes))
-            Phase11X11Clip.onAndroidText(bytes)
             Phase4Log.say(ctx, "P11CLIP <- $source len=${bytes.size} sha=${shaPrefix(bytes)}")
         } catch (t: Throwable) {
             Phase4Log.say(ctx, "P11CLIP set refused ${t.javaClass.simpleName}")
@@ -144,10 +133,9 @@ object Phase11Clip {
             return
         }
         val h = hash(bytes)
-        if (h == lastHash.get()) return // the text we just applied from the PC/X11
+        if (h == lastHash.get()) return // the text we just applied from the PC
         lastHash.set(h)
         send?.invoke(bytes)
-        Phase11X11Clip.onAndroidText(bytes)
         Phase4Log.say(ctx, "P11CLIP -> PC len=${bytes.size} sha=${shaPrefix(bytes)}")
     }
 

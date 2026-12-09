@@ -29,6 +29,11 @@ interface ShellTextContent {
     fun contentText(): String
 }
 
+/** Content that wants raw PC keys instead of View-level KeyEvents (the Android window). */
+interface ShellRawKeyContent {
+    fun key(down: Boolean, keyCode: Int, scan: Int, meta: Int): Boolean
+}
+
 /**
  * One window: a title bar (title, minimize, maximize/restore, close) and a content area that
  * hosts any content view ([ShellRoot.App] builds them). The frame handles the title bar and
@@ -112,8 +117,6 @@ class ShellWindowView(
         ShellRoot.App.BROWSER -> BrowserView(context)
         ShellRoot.App.SETTINGS -> SettingsView(context, deskW, deskH)
         ShellRoot.App.TEST -> TestWindowContent(context)
-        ShellRoot.App.X11 -> X11WindowContent(context)
-        ShellRoot.App.VSCODE -> BrowserView(context, codeServer = true)
         ShellRoot.App.ANDROID -> AndroidWindowContent(context, guest ?: DEFAULT_GUEST)
     }
 
@@ -386,7 +389,7 @@ class ShellWindowView(
         paint.style = Paint.Style.FILL
     }
 
-    /** The title bar follows the window model, so an X11 rename (B-087) is visible here. */
+    /** The title bar follows the window model, so a model rename is visible here. */
     private fun titleText(): String = win.title
 }
 

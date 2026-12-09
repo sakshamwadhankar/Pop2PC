@@ -34,10 +34,10 @@ package dev.unifieddesktop.app
  *     (only onPause, never onStop) so the phone keeps showing real content, while the guest
  *     itself stays RESUMED (still the front task) and its Presentation on the private
  *     display keeps rendering - the exact failure that killed (a) never happens, because
- *     nothing covers the guest. Verified against the documented translucent-activity
- *     lifecycle rule (stackoverflow.com/questions/51536494;
- *     developer.android.com/guide/components/activities/tasks-and-back-stack) and against
- *     the emulator before/after screenshots (B-008 round, 2026-11-13).
+ *     nothing covers the guest. Based on the documented translucent-activity lifecycle rule
+ *     (stackoverflow.com/questions/51536494;
+ *     developer.android.com/guide/components/activities/tasks-and-back-stack).
+ *     Not yet verified on a phone or an emulator.
  *
  * Everything here is a pure decision so the unit suite can pin it without a device.
  */

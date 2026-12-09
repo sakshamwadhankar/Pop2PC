@@ -198,7 +198,8 @@ class HomeActivity : Activity() {
             setPadding(0, ui.dp(26), 0, ui.dp(10))
         })
         page.addView(label(
-            "Use Windows, Linux and Android apps on a PC's screen, keyboard and mouse.",
+            "Show this phone's desktop on a PC's screen, and use it with the " +
+                "PC's keyboard and mouse.",
             16f, ui.secondary,
         ).apply { setLineSpacing(ui.dpf(3f), 1f) })
 
@@ -624,10 +625,11 @@ class HomeActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("Licences")
                 .setMessage(
-                    "XZ for Java (public-domain-equivalent) is the only third-party library " +
-                        "compiled into this app.\n\nThe Windows and Linux runtimes (Wine, Box64, " +
-                        "Xvfb and their libraries) are downloaded as data and keep their own " +
-                        "licences, listed in the project's THIRD_PARTY.md.",
+                    "This app includes these open-source components:\n" +
+                        "• GeckoView (Mozilla Public License 2.0). Source: https://hg.mozilla.org/releases/mozilla-release\n" +
+                        "• Blacks-BlackBox, Dobby, AndroidX, Material Components, Gson and the Kotlin standard library (Apache License 2.0)\n" +
+                        "• xDL, FreeReflection and toml4j (MIT License)\n\n" +
+                        "The full list is in the project's THIRD_PARTY.md file.",
                 )
                 .setPositiveButton("Close", null)
                 .show()
