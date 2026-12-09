@@ -1,5 +1,6 @@
 //! TLS 1.3 (rustls), self-signed certificates, 6-digit pairing code derivation, and the
-//! PC-side trusted-phone store. Design: docs/PHASE4_PROTOCOL.md; D16 (standard crypto
+//! PC-side trusted-phone store. Design: protocol.rs (this crate) and its Android mirror
+//! android/app/src/main/java/dev/unifieddesktop/app/Phase4Protocol.kt; D16 (standard crypto
 //! only: TLS 1.3 with pinned self-signed keys; rustls + ring + rcgen, no libusb/LGPL).
 
 use std::fs;
@@ -35,7 +36,8 @@ pub fn fingerprint_hex(fp: &[u8; 32]) -> String {
     fp.iter().map(|b| format!("{b:02X}")).collect()
 }
 
-/// The 6-digit pairing code from both sides' certificate fingerprints (docs/PHASE4_PROTOCOL.md):
+/// The 6-digit pairing code from both sides' certificate fingerprints (see protocol.rs and
+/// the Android mirror Phase4Protocol.kt):
 /// sort the two 32-byte SHA-256 certificate hashes lexicographically, SHA-256 the pair,
 /// interpret as a big-endian integer mod 1,000,000, zero-pad to 6 digits.
 pub fn pairing_code(fp_a: &[u8; 32], fp_b: &[u8; 32]) -> String {

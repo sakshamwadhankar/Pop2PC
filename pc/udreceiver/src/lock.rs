@@ -1,6 +1,6 @@
 //! Phase 9: the PC lock.
 //!
-//! State machine (ALGORITHMS.md section 13): Normal -> Locking -> Locked -> Exiting ->
+//! State machine: Normal -> Locking -> Locked -> Exiting ->
 //! Normal. The lock is a **separate Windows desktop** (`CreateDesktopW` on `WinSta0`):
 //! the default desktop, its taskbar and the owner's windows are never touched. A
 //! `WH_KEYBOARD_LL` hook installed on the lock desktop swallows Win, Alt+Tab,

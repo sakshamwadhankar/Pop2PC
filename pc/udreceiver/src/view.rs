@@ -149,11 +149,11 @@ struct Shared {
     /// clipboard text this process saw on either end (loop guard).
     clip_out: Mutex<Option<Vec<u8>>>,
     clip_hash: AtomicU64,
-    /// Phase 11 D-d / T15-3: files waiting to go to the phone, each with its START kind
-    /// (KIND_FILE for a drop, KIND_IMPORT for the "Import app" dialog).
+    /// Phase 11 D-d: files waiting to go to the phone, each with its START kind
+    /// (KIND_FILE for a drop or the dialog).
     files_out: Mutex<Vec<(std::path::PathBuf, u8)>>,
-    /// T15-3: the "Import app" child button on the view window (0 until created).
-    import_btn: AtomicU64,
+    /// The "Send file to phone" child button on the view window (0 until created).
+    send_btn: AtomicU64,
 }
 
 impl Shared {
@@ -187,18 +187,8 @@ impl Shared {
             clip_out: Mutex::new(None),
             clip_hash: AtomicU64::new(0),
             files_out: Mutex::new(Vec::new()),
-            import_btn: AtomicU64::new(0),
+            send_btn: AtomicU64::new(0),
         });
-        // Harness/test hook: UD_VIEW_IMPORT=<path> queues one "Import from this PC" file at
-        // startup, so the PC->phone import path can be proven without driving the Open dialog.
-        if let Some(p) = std::env::var_os("UD_VIEW_IMPORT") {
-            let p = std::path::PathBuf::from(p);
-            if p.is_file() {
-                if let Ok(mut q) = me.files_out.lock() {
-                    q.push((p, crate::files::KIND_IMPORT));
-                }
-            }
-        }
         me
     }
 
@@ -465,8 +455,8 @@ pub fn run(
     unsafe {
         let _ = RemoveClipboardFormatListener(hwnd);
     }
-    // Order matters (ALGORITHMS.md section 13): restore the PC before the pipeline is joined,
-    // so the phone can never be left with a key held while the desktop is still locked.
+    // Order matters (the lock state machine in lock.rs): restore the PC before the pipeline
+    // is joined, so the phone can never be left with a key held while the desktop is still locked.
     if let Some(l) = lock.as_mut() {
         match l.exit() {
             Ok(()) => println!("[{TAG}] LOCK exited, input desktop={}", l.input_desktop()),
@@ -600,11 +590,11 @@ fn create_window(shared: &Arc<Shared>) -> Result<HWND, String> {
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), wx, wy, ww, wh, SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
-        // T15-3: the "Import app" button lives in its own always-on-top window. A GDI child
+        // The "Send file to phone" button lives in its own always-on-top window. A GDI child
         // control is not reliably composited over a flip-model DXGI swap chain (measured:
         // the child exists but never appears), and a real button the user can see and click
         // is the point of the feature.
-        create_import_button(hinstance, sw, shared, hwnd);
+        create_send_button(hinstance, sw, shared, hwnd);
         let _ = SetFocus(Some(hwnd));
         focus_window(hwnd);
         let mut rc = RECT::default();
@@ -621,14 +611,14 @@ fn create_window(shared: &Arc<Shared>) -> Result<HWND, String> {
     }
 }
 
-/// T15-3: the "Import app" button window. It is a separate top-level window because a GDI
+/// The "Send file to phone" button window. It is a separate top-level window because a GDI
 /// child control is not reliably composited over the flip-model DXGI swap chain; the button
 /// must be visible to be usable. It floats above the streamed desktop in the top-right corner.
-fn create_import_button(hinstance: HMODULE, screen_w: i32, shared: &Arc<Shared>, owner: HWND) {
+fn create_send_button(hinstance: HMODULE, screen_w: i32, shared: &Arc<Shared>, owner: HWND) {
     unsafe {
-        let class_name = HSTRING::from("udreceiver-import-btn");
+        let class_name = HSTRING::from("udreceiver-send-btn");
         let wc = WNDCLASSW {
-            lpfnWndProc: Some(import_wndproc),
+            lpfnWndProc: Some(send_wndproc),
             hInstance: HINSTANCE(hinstance.0),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             hCursor: LoadCursorW(None, IDC_HAND).unwrap_or_default(),
@@ -639,7 +629,7 @@ fn create_import_button(hinstance: HMODULE, screen_w: i32, shared: &Arc<Shared>,
         if let Ok(iw) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             PCWSTR(class_name.as_ptr()),
-            windows::core::w!("Import app"),
+            windows::core::w!("Send file to phone"),
             WS_POPUP | WS_VISIBLE,
             x,
             14,
@@ -651,15 +641,15 @@ fn create_import_button(hinstance: HMODULE, screen_w: i32, shared: &Arc<Shared>,
             None,
         ) {
             let _ = SetWindowPos(iw, Some(HWND_TOPMOST), x, 14, 176, 42, SWP_SHOWWINDOW);
-            shared.import_btn.store(iw.0 as u64, Ordering::SeqCst);
-            println!("[{TAG}] import button window ready");
+            shared.send_btn.store(iw.0 as u64, Ordering::SeqCst);
+            println!("[{TAG}] send button window ready");
         } else {
-            eprintln!("[{TAG}] import button window FAILED: {}", windows::Win32::Foundation::GetLastError().0);
+            eprintln!("[{TAG}] send button window FAILED: {}", windows::Win32::Foundation::GetLastError().0);
         }
     }
 }
 
-unsafe extern "system" fn import_wndproc(hwnd: HWND, msg: u32, _wparam: WPARAM, _lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn send_wndproc(hwnd: HWND, msg: u32, _wparam: WPARAM, _lparam: LPARAM) -> LRESULT {
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
         SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT, TRANSPARENT,
@@ -673,7 +663,7 @@ unsafe extern "system" fn import_wndproc(hwnd: HWND, msg: u32, _wparam: WPARAM, 
             let brush = CreateSolidBrush(COLORREF(0x00201810));
             FillRect(hdc, &rc, brush);
             let _ = DeleteObject(brush.into());
-            let mut text: Vec<u16> = "Import app\0".encode_utf16().collect();
+            let mut text: Vec<u16> = "Send file to phone\0".encode_utf16().collect();
             let _ = SetTextColor(hdc, COLORREF(0x00F2ECE8));
             let _ = SetBkMode(hdc, TRANSPARENT);
             let mut trc = rc;
@@ -684,7 +674,7 @@ unsafe extern "system" fn import_wndproc(hwnd: HWND, msg: u32, _wparam: WPARAM, 
         WM_LBUTTONUP => {
             if let Some(shared) = SHARED.get() {
                 let main = HWND(shared.hwnd.load(Ordering::SeqCst) as *mut std::ffi::c_void);
-                pick_import_file(main, shared);
+                pick_file_to_send(main, shared);
                 let _ = SetFocus(Some(main));
             }
             LRESULT(0)
@@ -752,8 +742,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_COMMAND => {
-            // T15-3: the "Import app" window's own click handling is in import_wndproc; this
-            // arm only keeps the message from reaching DefWindowProc (menu beeps).
+            // The send button's own click handling is in send_wndproc; this arm only keeps
+            // the message from reaching DefWindowProc (menu beeps).
             LRESULT(0)
         }
         WM_KILLFOCUS => {
@@ -838,12 +828,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Esc belongs to the desktop: the shell uses it to close the Start menu and
             // other menus (Phase 13 step 8). Leaving is the Exit button (locked desktop) or
             // closing this window; a bare Esc must not throw the user out of a menu.
-            // Phase 11 D-d: "Import from this PC" - the lock desktop has no drag target,
+            // Phase 11 D-d: "Send file to phone" - the lock desktop has no drag target,
             // so Ctrl+O opens the standard file dialog on whichever desktop we are on.
             if vk == 0x4F && down {
                 let ctrl = (GetKeyState(0x11) as u16) & 0x8000 != 0;
                 if ctrl {
-                    pick_import_file(hwnd, &shared);
+                    pick_file_to_send(hwnd, &shared);
                     return LRESULT(0);
                 }
             }
@@ -1251,22 +1241,6 @@ fn pipeline_loop(
                         match text.trim() {
                             "cam-on" => media.cam_on(),
                             "cam-off" => media.cam_off("phone asked"),
-                            // T15-3: the phone's "Import from PC" button. The dialog is
-                            // modal, so it runs on its own thread; the pipeline keeps the
-                            // video and input flowing while the user picks a file.
-                            "import-pick" => {
-                                let h = hwnd.0 as isize;
-                                let sh = Arc::clone(shared);
-                                std::thread::spawn(move || {
-                                    unsafe {
-                                        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                                    }
-                                    pick_import_file(HWND(h as *mut std::ffi::c_void), &sh);
-                                    unsafe {
-                                        let _ = SetFocus(Some(HWND(h as *mut std::ffi::c_void)));
-                                    }
-                                });
-                            }
                             _ if whole.starts_with(b"lat ") => p.handle_lat(&whole, &clock),
                             _ if whole.starts_with(b"ping ") => {
                                 if let Some(out) = phase5::pong_for(&whole) {
@@ -1397,29 +1371,26 @@ unsafe fn collect_dropped_files(wparam: WPARAM, shared: &Shared) {
         if let Ok(mut q) = shared.files_out.lock() {
             q.push((path, crate::files::KIND_FILE));
         }
-        println!("[{TAG}] import queued (drop)");
+        println!("[{TAG}] file queued (drop)");
     }
     DragFinish(hdrop);
 }
 
-/// "Import from this PC": the standard Open dialog, usable on the lock desktop too.
-fn pick_import_file(hwnd: HWND, shared: &Shared) {
+/// "Send file to phone": the standard Open dialog, usable on the lock desktop too.
+fn pick_file_to_send(hwnd: HWND, shared: &Shared) {
     use windows::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
     };
     let mut buf = vec![0u16; 4096];
-    // T15-3: the import dialog offers the file kinds the feature can use (.exe, .msi and a
-    // portable .zip), while "All files" keeps the old "send any file" ability.
-    let filter: Vec<u16> = "Apps (*.exe;*.msi;*.zip)\0*.exe;*.msi;*.zip\0All files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
+    // Any file can be sent to the phone, so the dialog offers one filter only.
+    let filter: Vec<u16> = "All files (*.*)\0*.*\0\0".encode_utf16().collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
         lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
         nMaxFile: buf.len() as u32,
         lpstrFilter: PCWSTR(filter.as_ptr()),
-        lpstrTitle: windows::core::w!("Import an app from this PC"),
+        lpstrTitle: windows::core::w!("Send a file to the phone"),
         Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
         ..Default::default()
     };
@@ -1430,9 +1401,9 @@ fn pick_import_file(hwnd: HWND, shared: &Shared) {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..end]));
     if let Ok(mut q) = shared.files_out.lock() {
-        q.push((path, crate::files::KIND_IMPORT));
+        q.push((path, crate::files::KIND_FILE));
     }
-    println!("[{TAG}] import queued (dialog)");
+    println!("[{TAG}] file queued (dialog)");
 }
 
 /// Where files from the phone land: %USERPROFILE%\Downloads\unified-desktop.
@@ -1443,7 +1414,7 @@ fn downloads_dir() -> std::path::PathBuf {
     home.join("Downloads").join("unified-desktop")
 }
 
-/// Stream one queued import file in 64 KiB CH_FILE messages, at most 8 per loop turn so a
+/// Stream one queued outgoing file in 64 KiB CH_FILE messages, at most 8 per loop turn so a
 /// 20 MB file never blocks input, audio, clip or video (D-a priority).
 fn service_files<W: std::io::Write>(
     tls: &mut W,
@@ -1472,7 +1443,7 @@ fn service_files<W: std::io::Write>(
                     *next_id = next_id.wrapping_add(1);
                     *q = Some(buf);
                 }
-                Err(e) => eprintln!("[{TAG}] import failed {}: {e}", p.display()),
+                Err(e) => eprintln!("[{TAG}] send failed {}: {e}", p.display()),
             }
         }
     }

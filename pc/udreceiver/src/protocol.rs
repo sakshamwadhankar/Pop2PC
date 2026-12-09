@@ -1,4 +1,5 @@
-//! Wire framing and channel-priority writer (docs/PHASE4_PROTOCOL.md).
+//! Wire framing and channel-priority writer. The Android side's mirror of this protocol is
+//! android/app/src/main/java/dev/unifieddesktop/app/Phase4Protocol.kt.
 //!
 //! Frame: [u8 version][u8 channel][u8 flags][u8 reserved][u32 BE payload len] + payload.
 //! On-the-wire payload cap = MAX_FRAME_PAYLOAD (64 KiB, "one chunk"); larger logical

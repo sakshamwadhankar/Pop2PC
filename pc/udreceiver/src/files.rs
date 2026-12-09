@@ -3,8 +3,8 @@
 //!   START: [1][u32 id][u64 size][u16 name_len][name][32-byte SHA-256][u8 kind]
 //!   DATA:  [2][u32 id][bytes]           (at most 65528 data bytes)
 //!   END:   [3][u32 id]
-//! The kind byte is the T15-3 import flag (0 = ordinary file, 1 = imported app); a START
-//! without it reads as kind 0, so phone -> PC transfers are unchanged. The receiver streams
+//! The kind byte marks an ordinary file (0); a START without it reads as kind 0, so
+//! phone -> PC transfers are unchanged. The receiver streams
 //! into a `.part` file, verifies the SHA-256, then renames to a name that never overwrites
 //! (it adds " (2)"). Names are reduced to a basename.
 
@@ -15,9 +15,8 @@ use std::path::{Path, PathBuf};
 /// One DATA frame stays inside the 64 KiB wire cap (8-byte header + 8-byte file header left).
 pub const MAX_DATA: usize = 65536 - 8;
 
-/// START kind: an ordinary file (a drag-and-drop) or an app the user imported.
+/// START kind: an ordinary file (a drag-and-drop or the send dialog).
 pub const KIND_FILE: u8 = 0;
-pub const KIND_IMPORT: u8 = 1;
 
 pub fn encode_start(id: u32, size: u64, name: &str, sha: &[u8; 32], kind: u8) -> Vec<u8> {
     let n = name.as_bytes();
@@ -116,8 +115,7 @@ pub struct Received {
     pub path: PathBuf,
     pub bytes: u64,
     pub sha_ok: bool,
-    /// The START kind (audit: surfaces the parsed field — 0 = ordinary file, 1 = an
-    /// app the phone imported; the PC side only ever saves ordinary files today).
+    /// The START kind (audit: surfaces the parsed field — 0 = ordinary file).
     pub kind: u8,
 }
 
@@ -233,7 +231,7 @@ pub fn file_sha256(path: &Path) -> Result<[u8; 32], String> {
 }
 
 /// Stream a file as CH_FILE messages through `push` (called once per message).
-/// [kind] marks an ordinary file (KIND_FILE) or a user import (KIND_IMPORT, T15-3).
+/// [kind] is the START kind; the PC side always sends KIND_FILE.
 pub fn send_file(
     id: u32,
     path: &Path,
@@ -287,12 +285,7 @@ mod tests {
             }
             _ => panic!("not a start"),
         }
-        // T15-3: an import START carries kind=1, and an older START without the byte reads 0.
-        let imp = encode_start(10, 1, "setup.exe", &sha, KIND_IMPORT);
-        match parse(&imp).unwrap() {
-            FileMsg::Start { kind, .. } => assert_eq!(kind, KIND_IMPORT),
-            _ => panic!("not a start"),
-        }
+        // An older START without the kind byte reads as an ordinary file (kind 0).
         let mut old = encode_start(11, 1, "a.txt", &sha, KIND_FILE);
         old.truncate(old.len() - 1);
         match parse(&old).unwrap() {
