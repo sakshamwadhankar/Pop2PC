@@ -10,7 +10,6 @@ import java.io.File
 /**
  * The audit fixes' pure decisions, pinned in one place:
  *  - A-21: the governor's recovery ladder (one rung back per calm streak, no jumps);
- *  - B-140b: the scratch-buffer image compare;
  *  - B-008(c): the translucent guest-window decision;
  *  - B-142: forget cuts the matching live session(s);
  *  - A-11: the trust store survives labels with quotes/colons (org.json) and writes atomically.

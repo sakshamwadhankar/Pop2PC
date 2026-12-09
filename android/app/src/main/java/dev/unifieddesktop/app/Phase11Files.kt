@@ -114,7 +114,11 @@ object Phase11Files {
     /** One incoming transfer at a time; returns the saved file on a verified END. */
     class Sink(
         private val dir: File,
-        /** Where a kind=IMPORT transfer lands (T15-3); defaults to [dir]. */
+        /**
+         * Where a KIND_IMPORT transfer lands. KIND_IMPORT is an old flag the PC no longer
+         * sends: the phone still accepts it and saves the file as a normal file here, so the
+         * default is the desktop folder itself.
+         */
         private val importDir: File = dir,
     ) {
         /** A verified incoming file plus what it is (KIND_FILE / KIND_IMPORT). */

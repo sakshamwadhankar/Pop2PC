@@ -1,91 +1,107 @@
-# AGENTS.md: rules for the CODING AGENT
+# AGENTS.md: rules for coding agents
 
-> If you are Claude Code acting as the project **manager**, your rules are in
-> [CLAUDE.md](CLAUDE.md). This file says what the coding agent must do.
+Working codename `unified-desktop`. There is no product name yet; never invent one.
 
-You write the code for this project (working codename `unified-desktop`; **no product name
-yet, never invent one**). An Android phone becomes a desktop computer that any PC shows:
-Windows, Linux and Android apps run on the phone; the PC shows them full screen and locked,
-with one Exit button. Read this whole file first.
+## Goal
 
-## 1. Read first, every session
+An Android phone runs a separate desktop. A Windows PC shows it full screen and locked, with one
+Exit button, over a USB cable first and Wi-Fi second. Windows programs and Android apps will run
+on the phone, and the phone stays fully usable while the PC shows the desktop.
 
-- **Always:** [STATE.md](STATE.md), [BUGS.md](BUGS.md), [SKIPS.md](SKIPS.md), and your prompt.
-- **As the phase needs** (all of them at least once): [PRD.md](PRD.md),
-  [USER_WORKFLOW.md](USER_WORKFLOW.md), [ARCHITECTURE.md](ARCHITECTURE.md),
-  [TECH_STACK.md](TECH_STACK.md), [ALGORITHMS.md](ALGORITHMS.md),
-  [OPTIMIZATION.md](OPTIMIZATION.md), [DECISIONS.md](DECISIONS.md), [PLAN.md](PLAN.md),
-  [LESSONS.md](LESSONS.md), [THIRD_PARTY.md](THIRD_PARTY.md).
+## Read first
 
-## 2. Never break these
+1. Your task prompt.
+2. README.md: layout, build commands, current status.
+3. BUGS.md: known open bugs.
+4. THIRD_PARTY.md: before you add any dependency.
 
-- **Play-compliant code loading.** targetSdk 36. The only native executables are files
-  shipped inside the APK as `lib*.so` (installed into `nativeLibraryDir`). Never execute
-  anything from app-writable storage. Downloaded Windows/Linux programs run only as **data**
-  through a translator (Box64 / FEXCore). Downloaded scripts run only through an
-  interpreter we ship (Node, Python).
-- **No developer mode, no root, no ADB** required from the user, at any step. (ADB is fine
-  for you while developing and testing.)
-- **No VM** (DECISIONS D1).
-- **No system-only permissions.** Android apps run hidden only through in-process app
-  virtualization (D3).
-- **No Accessibility-service input** (D5).
-- **The phone must stay usable** during a session. **The PC lock must always exit cleanly**
-  with the Exit button, even after a crash.
-- **Licenses first.** Add every third-party component to THIRD_PARTY.md, with its license,
-  **before** using it. GPL/AGPL needs a DECISIONS.md entry from the manager.
-- **No code from the previous project** (AndroidDex-V3 or older). Its lessons are in
-  LESSONS.md; all code is written fresh (D2).
-- **Never commit binaries** (Wine or Box64 builds, installers, APKs, images, keystores).
-  Commit the fetch/build scripts, with pinned versions and SHA-256.
+Old code comments cite IDs such as B-123, D8 or T15-3 from documents deleted on 2026-12-09.
+Treat them as history, not as proof. The code and fresh measurements are the truth.
 
-## 3. How to work
+## Never break these
 
-1. **Verify before you fix or build.** Open the real file. Check every claim, including
-   claims in your prompt, and report any that turn out wrong, with evidence.
-2. **Small, complete steps.** Each change compiles, has tests, and is verified before the next.
-3. **Measure, never assume.** Speed, RAM, battery, start time and latency come with numbers
-   from a real run, before and after. Never change a performance setting without both.
-4. **No stubs, no fake data, no placeholder UI that pretends to work.** If something cannot
-   be done yet, say so plainly.
-5. **Minimal root-cause fixes.** No new framework without a DECISIONS.md entry.
-6. **Time-box.** Every task in your prompt has a time box. At the limit: stop, write down
-   exactly where it failed, add it to SKIPS.md, move on. Do not drift into side work.
-7. **Watch your own runs.** Never report a result from a monitor you stopped watching. A
-   process that exists is not a process that works: check that its CPU time advances.
-8. **Clean up.** Remove temporary logs and files. Leave the phone as you found it.
-9. **Keep docs true.** If you change the design, update ARCHITECTURE.md in the same change.
+- Two builds (owner decision, 2026-12-09). Only the Play build exists so far.
+  - Play build: targetSdk 36. Native code runs only from lib*.so files shipped in the APK.
+    Downloaded programs run only as data, through a translator or interpreter shipped in the APK.
+    No self-update. Nothing that downloads or installs apps from outside Google Play, and no
+    link to the direct build.
+  - Direct build (an APK from our own site, not created yet): may add features Play forbids,
+    only inside its own build flavor. It must be registered for Android developer verification.
+- Users never need developer mode, root or ADB. ADB is fine for you while testing.
+- No full-system virtual machine.
+- No system-only or signature permissions. No Accessibility-service input.
+- The phone stays usable during a session. The PC lock always exits through the Exit button,
+  also after a crash.
+- Licenses first: add every component to THIRD_PARTY.md, with its license, before using it.
+  GPL, LGPL and AGPL components need the owner's written OK, noted in THIRD_PARTY.md.
+- Never commit binaries (APKs, .so files, Wine or FEX builds, installers, images, keystores).
+  Commit the fetch or build script, with pinned versions and SHA-256.
+- Never copy code from GPL projects (for example Winlator or GameNative) or from the old
+  AndroidDex project. Learning from their design is fine.
+- Do not bring back the removed x86-64 Wine under Box64 stack, Linux support or VS Code.
 
-## 4. Bugs
+## How to work
 
-- A **bug** here means wrong behaviour in code that existed before your current task, or any
-  problem outside your task's scope.
-- **Do not fix it.** Add it to BUGS.md (what is wrong, how to reproduce, evidence, severity)
-  and list it in your report. The manager decides whether and how it gets fixed.
-- Problems in the code you are writing for the current task are part of the task: fix them.
+1. Verify before you change anything. Open the real file and check every claim, including
+   claims in your prompt. Report wrong claims with evidence.
+2. Small steps: each change builds and has tests before the next one starts.
+3. Measure, never assume. Claims about speed, latency, RAM, CPU or battery need numbers from a
+   real run, before and after the change.
+4. No stubs, fake data or UI that pretends to work. If something cannot work yet, leave the
+   button out and say so.
+5. Fix the root cause with the smallest change. No new framework without the owner's OK.
+6. Watch your own runs. A process that exists is not a process that works: check that its CPU
+   time advances.
+7. Clean up temporary files and logs, and leave the phone as you found it.
+8. A bug outside your task: do not fix it. Add a row to BUGS.md and name it in your report.
+9. Respect your time box. At the limit, stop and write down exactly where it failed.
 
-## 5. Definition of done
+## Done means
 
-- Every Android project builds and passes:
-  `gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`. The PC receiver's own
-  build and tests pass too.
+- Android, from android/: `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`
+  passes.
+- PC, from pc/: `cargo build` and `cargo test` pass.
 - New behaviour has tests.
-- Verified on the **real phone** when possible. Label every result `phone`, `emulator` or
-  `code-only`. Never call an emulator result phone-verified.
-- Performance-relevant work reports fps / latency / RAM / CPU numbers.
+- Every result is labelled `phone`, `emulator` or `code-only`. An emulator result is never
+  phone-verified.
+- Performance work reports fps, latency, RAM and CPU numbers.
 
-## 6. Report format (end of every task)
+## Report (end of every task)
 
-A table: **item | what you did | files | test | verified on (phone / emulator / code-only) |
-numbers**. Then a plain list of: what failed, what was skipped (with its SKIPS.md row), bugs
-logged (BUGS.md ids), and anything still unknown. Update STATE.md as your last action.
+A table: item | what you did | files | test | verified on | numbers. Then list what failed,
+what was skipped, the BUGS.md rows you added, and what is still unknown.
 
-## 7. Git
+## Git
 
-**Do not commit or push.** Git and GitHub belong to the manager, who decides what is committed
-and when, after reviewing your report.
+Do not commit or push unless your task says so. Never force-push, rewrite published history or
+skip hooks.
 
-## 8. Practical facts
+## Practical facts (measured on the test devices)
 
-Read [LESSONS.md](LESSONS.md): the test phone's quirks and the laptop's tooling traps. They
-cost days to learn.
+- Test phone (checked 2026-12-09): OnePlus Nord CE4 Lite, model CPH2619, Android 16 (SDK 36),
+  MemTotal 7,538,692 kB, 4 KB pages, SoC platform `blair`, OPlus ROM (oplusrom V16.0.0),
+  adb serial 2c0f6edc. It has a PIN: keep the screen on during runs
+  (`adb shell svc power stayon usb`) and restore the setting afterwards.
+- After every `adb install`, the OEM security dialog (com.oplus.phonemanager) appears within
+  3-10 s. Tap Ignore, never "Fix now".
+- `adb install -r` can keep old lib*.so files. Uninstall first when a native library changes.
+- ColorOS freezes the app about 30 s after the screen turns off, unless Settings > Apps > (app) >
+  Battery usage > Allow background activity is on.
+- Android allows about 32 child processes across all apps (the phantom process killer).
+- An app cannot start activities on a virtual display it created; it can show a Presentation
+  there.
+- Kill all our processes: `adb shell "run-as dev.unifieddesktop.app sh -c 'kill -9 -1'"`, then
+  `adb shell am force-stop dev.unifieddesktop.app`.
+- Never take a phone screenshot unless our app is in front
+  (`adb shell dumpsys window | grep mCurrentFocus`).
+- USB tethering: switch it on in the phone's Settings. `svc usb setFunctions rndis` drops adb.
+- Laptop (checked 2026-12-09): Windows 11 Home, 15.6 GB RAM, 125 % display scaling, so test
+  tools must be DPI aware.
+- PowerShell 5.1 strips embedded double quotes from arguments passed to adb.
+- In Git Bash, set `MSYS_NO_PATHCONV=1` before adb commands with device paths.
+- `android/gradlew` and `android/engine/fetch-source.sh` are bash scripts: run them in Git Bash
+  or WSL. `android/gradlew` is a plain script that downloads Gradle 9.8.1 (no wrapper jar, no
+  `gradlew.bat`). Run `./gradlew --stop` when idle; the daemons hold RAM.
+- Stop every udreceiver process before `cargo test`; the lock test needs the lock mutex free.
+- Emulator: AVD Pixel_8_Pro (x86_64). Its UDP port redirect drops replies, so test UDP on the
+  phone.

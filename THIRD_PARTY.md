@@ -1,91 +1,102 @@
-# THIRD_PARTY: components and licenses
+# THIRD_PARTY
 
-Add a row **before** using any third-party code, binary or data (ARCHITECTURE C6). GPL or
-AGPL needs a DECISIONS.md entry first, because it affects how the app may be shipped.
+Every third-party component used by this project, with its version, its license, what it is used
+for and where it comes from. Versions are taken from the real build files (`android/app/build.gradle.kts`,
+`android/engine/build.gradle.kts`, `android/engine/fetch-source.sh`, `pc/udreceiver/Cargo.toml`,
+`pc/Cargo.lock`) and licenses from a file or a tool output on this machine. "unknown" means no
+license text could be read from the cached artifact; it must be resolved before distribution.
 
-## In use
+**Rule.** Add a row **before** the first use of a component. GPL, LGPL and AGPL components need
+the owner's written OK, noted in their row.
 
-| Component | Version / commit | License | Used for | Source URL |
+## Android app (shipped in the APK)
+
+| Component | Version or commit | License | Used for | Source URL |
 |---|---|---|---|---|
-| GeckoView (org.mozilla.geckoview:geckoview-arm64-v8a) | 159.0.20261102144711 (the Firefox 159.0 release build; hg tag `7b34a03a910d0385299f4a9f27aa585a786862d8` on mozilla-release; AAR 91,498,586 B, sha256 `003eff5dba9e53fe5a23ae454a5f9ce50ab631c4ea8aed33824957d8c756e745`, verified at download 2026-11-07; pinned by exact version in `android/app/build.gradle.kts`, fetched from Mozilla's maven only) | MPL-2.0 (the POM's license block: "The Mozilla Public License, v. 2.0"; the GeckoView source tree carries MPL-2.0 headers) | B-132: the desktop Browser's engine — a real Firefox engine with a persistent profile (cookies/logins survive restarts) so Google and similar sites stop treating the shell browser as a bot. The WebView engine stays as the AUTOMATIC fallback when GeckoView init fails at runtime (also the path on non-arm64 builds: only the arm64-v8a artifact is shipped, so the AAB stays under 200 MB) | https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/159.0.20261102144711/ ; https://hg.mozilla.org/releases/mozilla-release/rev/7b34a03a910d0385299f4a9f27aa585a786862d8 |
-| Box64 | main @ `27860e6aee72dd33c2588d081652d6e9becc1089` (tarball `80f836b4c306418bf75a11e92d1cc498698e84372c72ca437e59487df6cf646b`; the former default v0.4.4 tag `99c6de4f509e46ab1de15df740d0e0ea338a7790efa3f67510dfbb975cc24029` stays buildable via the script's overrides), built from source with NDK r27c into `libbox64.so` (22,388,728 B stripped, sha256 `006841b5f01a59bae2b10db95a5d5d707087db487ab7d740a734caba3abc604e`; `ANDROID=ON ARM64=1`, commit this pin 2026-10-18, verified booting Wine on the phone; 2026-10-18 round-5 build with the F2/F3 patches = 22,389,304 B, sha256 `613aa82d607cd73928614a9569ac59d16cf87e18b8e4df4b385a9f8a575ba0a9`, phone-tested (storms; see BUGS B-026); NOTE 2026-10-18: the current recipe does NOT reproduce the `006841b5` bytes - 577,476 differing bytes sit in the generated wrapper layer (`src/wrapped/generated/`, regenerated during the build); 2026-10-18 round 5c: the SHIPPING `jniLibs` file is the F4 build `e1c21ed2ab1c337cea3cd06fb47af141c4453c588477211e6dcca6bd6aa06e92` (22,390,072 B, F2+F3+F4 patch blocks; F4 = SysV-shared-memory interception on both the raw-syscall and the wrapped-libc path; phone-verified 2026-10-18: NPP window renders and XTEST-typed text lands in it, see evidence/phase2/); a canonical copy of the shipped bytes is kept outside the repo (gitignored `vendor/libbox64-27860e6a-f4-e1c21ed2.so`). NOTE: this recipe is NOT reproducible - two clean rebuilds gave `a8f3f177e4ce27c9839f7fc311711bb2787a48e6b4655f0965d162d9abc07112` and `80b20b76f1eec67021ded41557a8db2d9c321b3f180166fcf35732009264daa7` (same size, 745,057 differing bytes vs the shipped file) - the generated wrapper layer is not deterministic; BUGS B-030. Ship the tested bytes) | MIT (LICENSE read at the pinned tag; unchanged on main) | x86-64 -> ARM64 translation; local patches applied reproducibly by `android/win86/fetch-box64.sh`: (1) the argv[0] `S_IXUSR` check in `src/core.c` is skipped for ANDROID builds (guests are runtime-downloaded data under Android W^X: they cannot get an exec bit and Android itself refuses to exec app storage; box64 only reads + translates); (2) the `#ifdef ANDROID` branch of `src/include/signals.h` uses glibc's `struct sigaction` layout {handler, 1024-bit mask, 32-bit flags, restorer} so guest `sigaction()` calls are decoded correctly (BUGS B-020: the bionic-shaped upstream layout made `my_sigaction()` read the handler out of `sa_mask`; the wineserver died at the first SIGCHLD); (3) `src/libtools/signals.c` mask copies made size-aware, `src/emu/entrypoint.c` ANDROID branch selected off (glibc guests need `my___libc_start_main`), glibc-compat shim (`box64-glibcshim/glibcshim.c`) compiled into box64, libc mq-symbol mirror, `popen` re-routed through the shim, and the mprotect retry-no-exec fallback for guest `.text` mappings (each hunk guarded; the build fails if an anchor misses). Upstream main still carries the buggy `signals.h` layout (checked 2026-10-17); not submitted upstream | https://github.com/ptitSeb/box64 |
-### Box64 artifact update (2026-11-04)
+| GeckoView (`geckoview-arm64-v8a`) | 159.0.20261102144711 | MPL-2.0 (stated in `assets/omni.ja` → `chrome/toolkit/content/global/license.html` inside the AAR) | the desktop Browser window | https://maven.mozilla.org/maven2/org/mozilla/geckoview/ |
+| GeckoView bundled `liblgpllibs.so` | ships inside the same AAR | LGPL (the same `license.html` lists GNU LGPL 2.1 and 3.0) | native library inside the APK and inside `libxul`'s dependencies | https://maven.mozilla.org/maven2/org/mozilla/geckoview/ |
+| androidx.media (`androidx.media:media`) | 1.7.0 | unknown | media-session notification (B-136) | https://developer.android.com/jetpack/androidx/releases/media |
+| Kotlin standard library (`org.jetbrains.kotlin:kotlin-stdlib`) | 2.2.10 (forced in `android/app/build.gradle.kts`) | unknown | Kotlin runtime | https://github.com/JetBrains/kotlin |
+| JUnit (`junit:junit`) | 4.13.2 | EPL-1.0 (`LICENSE-junit.txt` inside the jar) | unit tests only, not shipped | https://github.com/junit-team/junit4 |
+| JSON-java (`org.json:json`) | 20240303 | Public Domain (`pom.xml` inside the jar) | unit tests only, not shipped | https://github.com/stleary/JSON-java |
 
-The phone-verified shipping artifact is now the 16 KB-linked Box64 file with SHA-256
-`69f5c12d831ff520078d06ce729c4d97b35520487875a6d4fcfb81838d585f1d` and size
-22,390,072 B. The APK and on-device copy have all three `PT_LOAD` segments at `0x4000`;
-Wine and Notepad++ were verified on phone `2c0f6edc`. The previous `e1c21ed2...` artifact
-and its phone proof remain historical evidence. The binary stays outside git;
-`fetch-box64.sh` is the reproducible source/build record.
+## Android engine (shipped as `libblackbox.so` and dexed Java)
 
-| XZ for Java (org.tukaani:xz) | 1.10 (Maven Central) | Public-domain-equivalent (XZ for Java licence, per-repo LICENSE to re-read before shipping) | pure-Java .xz decompression to unpack Wine tarballs / Debian packages at runtime | https://central.sonatype.com/artifact/org.tukaani/xz |
-| JSON-java (org.json:json) | 20240303 (Maven Central, **test-only**) | Public domain (per-repo LICENSE) | the JVM test reads `assets/app_catalog.json` with the same `CatalogLoader` the app uses; Android supplies org.json at runtime | https://github.com/stleary/JSON-java |
-| Wine (Kron4ek prebuilt amd64) | 11.19 `wine-11.19-amd64.tar.xz` (`40068b3825887224d4b95364e3f49342d4bf7efac5486614b8bc4e7173bbef3e`, asset digest verified; on-device `ntdll.so` byte-patch applied at boot - 2-site patch, patched sha256 `c378cd70685ac1fbf01034aef2b95f3d1bfbb6bf94b4447aa2389a5d867387af`, see BUGS B-026; 2026-10-18 round-5b: pin `11.0` tested - `wine-11.0-amd64.tar.xz` sha256 `632f2c8e9150841c26d277000e76b82c425cd4564bfb050780705b9d37b2567f`, verified on device; it boots ONLY with a manually staged x86-64 `libgcc_s.so.1` (the 11.0 tree lacks it, 11.19 needs none - see SKIPS.md round-5 row) and NPP still shows no window, so the code default remains 11.19) | LGPL-2.1 (Wine itself; Kron4ek builds are unmodified Wine) | Windows API layer for Windows apps; DATA only, translated by Box64, never executed by Android | https://github.com/Kron4ek/Wine-Builds/releases/tag/11.19 |
-| Xvfb + x86-64 server libraries (Debian/Ubuntu) | pinned .deb set with SHA-256, fetched at runtime | MIT/X11 (X.Org Foundation); per-package licences as distributed | Headless X11 server (screen buffer) our app captures from; DATA only, run through Box64 | Debian/Ubuntu package pools (URLs in fetch script) |
-| x86-64 library bundle (Box64) | v0.4.4 `box64-bundle-x86-libs-v0.4.4.tar.gz` (`1d4a8787a8a92267c1be673ec194c69e3bb33d14c800575d94131084142fcff0`, verified locally at download) | MIT-licensed packaging of third-party libs; per-file licences as distributed | x86-64 libraries that box64 does not wrap, for Wine/Xvfb/GUI apps | https://github.com/ptitSeb/box64/releases/tag/v0.4.4 |
-| Notepad++ portable x64 | 8.9.8.1 `npp.8.9.8.1.portable.x64.zip` (`beddf5548e75c97930d1575ba1c7d113e6e2b33d0a200310e734ca08e225f414`, asset digest verified) | GPL-2.0 — see DECISIONS D14 (pending manager); data only, never committed | Phase-2 gate app: a real Windows x64 program | https://github.com/notepad-plus-plus/notepad-plus-plus/releases/tag/v8.9.8.1 |
-| xeyes / xcalc x86-64 (Debian x11-apps client set) | pinned .deb set with SHA-256, fetched at runtime; includes xcalc's `etc/X11/app-defaults/XCalc` keypad resources (same package) | MIT/X11-family per package | Phase-2 small Linux GUI app | Debian package pool (URLs in fetch script) |
-| dash (x86-64, Debian) | `dash_0.5.12-2_amd64.deb` (`33ea40061da2f1a861ec46212b2b6a34f0776a049b1a3f0abce2fb8cb994258f`), pinned in runtime-libs.lock | LGPL-2.1 (dash sources; Debian package as distributed) | guest `/bin/sh` fallback inside the rootfs (Xvfb spawns `sh -c` for xkbcomp; `bin/sh` currently points to our own `udsh`, dash kept at `bin/dash`, BUGS B-016); DATA only, run through Box64. Runtime-downloaded LGPL library/binary — see DECISIONS D14 (pending manager decision) | deb.debian.org (URL in runtime-libs.lock) |
-| xkbcomp / x11-xkb-utils (x86-64, Debian) | `x11-xkb-utils_7.7+7_amd64.deb` (`b25970e444fadf4717e5624bc2a2eecef785d09d731b571da8d43f5297b43b12`), pinned in runtime-libs.lock | MIT/X11-family (xkbcomp sources as distributed by Debian) | Xvfb's keymap compiler (`server-0.xkm` chain, invoked from the server via guest `sh -c`); DATA only, run through Box64, never executed by Android | deb.debian.org (URL in runtime-libs.lock) |
-| Blacks-BlackBox (including bundled BlackReflection/compiler) | `40282a7bf4500948cfd598fc67e6e63114b26dd9` | Apache License, Version 2.0 (root LICENSE read); bundled attribution audit still required before shipping | Phase 1 source integration candidate | https://github.com/Black00Z/Blacks-BlackBox |
-| Dobby | `a588a0df35b11f7b18ffb2070d64cd94131cc937` (2023-04-25; NOT master — master is mid-refactor and does not compile) | Apache License, Version 2.0 (LICENSE read) | Build native hooks from source; do not use fork's prebuilt `.a` files | https://github.com/jmpews/Dobby |
-| xDL | fork-bundled source at Blacks-BlackBox commit above | MIT License (upstream LICENSE read); fork has stripped headers, restore notice before distribution | Native symbol lookup | https://github.com/hexhacking/xDL |
-| FreeReflection | 3.2.2; upstream LICENSE checked at `550e36e464539fe59fcc6e49c8f54bfbf376dbfe` | MIT (actual LICENSE text read) | Engine hidden-API access | https://github.com/tiann/FreeReflection |
-| Android SDK / build tools / emulator | platform 36; build-tools 36.0.0; exact emulator version recorded if installed | Android SDK License Agreement; platform source Apache-2.0 | Build and emulator-only validation; tools not shipped | https://developer.android.com/studio/terms |
-| Android Gradle Plugin | 9.4.1 (has built-in Kotlin; no separate kotlin-android plugin) | Apache-2.0 | Android build | https://android.googlesource.com/platform/tools/base/ |
-| Gradle | 9.8.1 | Apache-2.0 | Build tool (download checksum verified) | https://github.com/gradle/gradle |
-| Kotlin | AGP 9.4.1 built-in compiler (2.2.x); no explicit kotlin-stdlib pin — the round-1 pin to 2.4.21 broke the build (metadata too new for the bundled compiler) | Apache-2.0 | App language/compiler and stdlib | https://github.com/JetBrains/kotlin |
-| Android NDK | 26.1.10909125 (NDK 29 rejected Dobby's arm64 assembly) | Android SDK License Agreement | Native hook compile | https://developer.android.com/ndk |
-| AndroidX (appcompat, annotation and transitive AndroidX libraries) | engine declared appcompat 1.2.0; resolved versions to be reported | Apache-2.0 | Engine Android compatibility helpers | https://android.googlesource.com/platform/frameworks/support/ |
-| AndroidX media (androidx.media:media) | 1.7.0 (Maven Central, declared directly in `android/app/build.gradle.kts`, T14-3 B-136) | Apache-2.0 | `NotificationCompat.MediaStyle` for the session-audio notification (B-136 d): an ongoing MediaStyle notification bound to the active MediaSession is what raises the session's priority so background media-volume commands are honoured | https://developer.android.com/jetpack/androidx/releases/media |
-| Material Components Android | 1.3.0 (engine declaration) | Apache-2.0 | Engine dependency | https://github.com/material-components/material-components-android |
-| toml4j | 0.7.2 | MIT | Engine configuration parsing | https://github.com/mwanji/toml4j |
-| Gson (toml4j dependency) | 2.3.1 (declared transitively) | Apache-2.0 | TOML conversion | https://github.com/google/gson |
-| JavaPoet | 1.13.0 | Apache-2.0 | Reflection annotation processor | https://github.com/square/javapoet |
-| AutoService / Auto Common / Guava and transitive annotations | AutoService 1.1.1; resolved versions recorded by build | Apache-2.0; annotation dependencies Apache-2.0 / MIT as declared in their POMs | Compile-time processor only | https://github.com/google/auto |
-| JUnit / Hamcrest | 4.13.2 / 1.3 | Eclipse Public License 1.0 / BSD-3-Clause | Local unit tests only | https://github.com/junit-team/junit4 ; https://github.com/hamcrest/JavaHamcrest |
-| Node.js 24 (Termux/TUR build) | 24.18.0, `nodejs-24_24.18.0_<abi>.deb` (`79f92e082dda484cbd7842e4e415c95869806cbd8bca01e17ef6764fe7c5d16e` x86_64, `f412bd475111cb1741f02487d95b392545349362db4b6bbfea57d9f527d17832` aarch64), **APK-shipped** as `libnode.so` (renamed from `opt/nodejs-24/bin/node`, one PIE) + `liblibcxx.so`/`libssl3.so`/`libcrypto3.so`/`libcares.so` deps; licences read in the deb (`opt/nodejs-24/share/doc/nodejs-24/copyright`: Node.js MIT + bundled notices). Native code from the APK, JS/data downloaded at run time (D14 model) | MIT (Node.js LICENSE text in the deb's `share/doc/nodejs-24/copyright`) | VS Code's runtime (D6, ARCHITECTURE H8) | https://tur.kcubeterm.com/pool/tur/nodejs-24/ ; https://nodejs.org/ |
-| OpenSSL (Termux build) | 1:3.6.5, `openssl_1:3.6.5_<abi>.deb` (x86_64 `540f144592d23d35672976e175ede1b5d8cf464f153f646df5d4e6dcd8491a15`, aarch64 `a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b`), **APK-shipped** as `libssl3.so` + `libcrypto3.so` (debs' `lib/libssl.so.3`, `lib/libcrypto.so.3`) | Apache-2.0 (the deb's `share/doc/openssl/copyright` is a symlink to `LICENSES/Apache-2.0.txt`; OpenSSL 3.x is Apache-2.0) | TLS for Node (certificate checks, HTTPS) | https://packages.termux.dev/apt/termux-main/ ; https://www.openssl.org/ |
-| c-ares (Termux build) | 1.34.8, `c-ares_1.34.8_<abi>.deb` (x86_64 `c5d6194d69a04089040ca50dad96ed7df8773bd3c3d7c4be7d1dd5661ceae6b4`, aarch64 `7681fc23e822d7988ba8b2adf3468f93ae68f724dda365cff1385096a9fa87e6`), **APK-shipped** as `libcares.so` | MIT (`share/doc/c-ares/copyright` read: "MIT License, Copyright (c) 1998 MIT ... 2007-2023 Daniel Stenberg") | DNS resolver used by Node | https://packages.termux.dev/apt/termux-main/ ; https://c-ares.org/ |
-| libc++ (Termux build) | 30, `libc++_30_<abi>.deb` (x86_64 `c9bcd9a8067a19c9c0e4893a72d314a2e37d6b67ce8dd05c67b9bbacad044b4f`, aarch64 `53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca`), **APK-shipped** as `liblibcxx_shared.so` (debs' `lib/libc++_shared.so`); node and every native module need it | Apache-2.0 WITH LLVM-exception (the deb contains NO licence file — only the `.so` — so the upstream `libcxx/LICENSE.TXT` was read: Apache-2.0 with LLVM exceptions, legacy NCSA/MIT) | C++ runtime for Node/native modules | https://packages.termux.dev/apt/termux-main/ ; https://libcxx.llvm.org/ |
-| Termux packages (packaging) + TUR (Termux User Repository, packaging) | index `dists/stable/main/binary-<arch>/Packages`; our fetchers are `android/vscode/fetch-native.sh` (build time) and the app's runtime downloader | Packaging only, no licence of its own (the packager distributes upstream builds unmodified; no GPL component found in the packages used: see the licence test in docs/PHASE3_RESULT.md item 2) | Source of the Android/bionic Node.js + code-server builds (Termux-based, the same lineage the manager recorded) | https://termux.dev/ ; https://tur.kcubeterm.com/ |
-| code-server (Coder) | 4.141.0, `code-server_4.141.0_<abi>.deb` (x86_64 `90cbdcac6f0c45980d6b964a3d3f4ff9079353e4064389d3343ba4afc27b28c0`, aarch64 `eabd4122740486b2d1263f53be8d3770352bb85a6ff95f1aa0baf5303309d0c5`); **downloaded by the phone at run time, NOT shipped** (D14/D13 model); the app unpacks JS/data only (no ELF) and starts `out/node/entry.js` with our `libnode.so` | MIT (`LICENSE` read in the deb: "The MIT License, Copyright (c) 2019 Coder Technologies Inc."); `ThirdPartyNotices.txt` (183,203 B) is kept in the unpacked tree | VS Code (workbench + terminal) in a WebView | https://tur.kcubeterm.com/pool/tur/code-server/ ; https://github.com/coder/code-server |
-| VS Code OSS (inside code-server) | `lib/vscode`, version 1.141.0 (distro `a0e7521b2a1e3289e4118fad155277b200aebd35`) | MIT (upstream `package.json` `"license": "MIT"` read at tag 1.141.0; the deb's `lib/vscode` has no LICENSE file - the packager pruned it); per-extension notices in `ThirdPartyNotices.txt`; bundled `extensions/copilot/LICENSE.txt` is MIT text | The editor itself | https://github.com/microsoft/vscode |
-| node-pty (inside code-server, **APK-shipped**) | 1.2.0-beta.15, `build/Release/pty.node` -> `libpty.so` | MIT (`LICENSE` read in the deb, "Copyright (c) 2012-2015, Christopher Jeffrey") | VS Code's integrated terminal (pty) | https://github.com/microsoft/node-pty |
-| @parcel/watcher (inside code-server, **APK-shipped**) | 2.5.6, `build/Release/watcher.node` -> `libwatcher.so` | MIT (`LICENSE` read: "MIT License Copyright (c) 2017-present Devon Govett") | File watching in VS Code | https://github.com/parcel-bundler/watcher |
-| @vscode/spdlog (inside code-server, **APK-shipped**) | 0.15.8, `build/Release/spdlog.node` -> `libspdlog.so` | MIT (`LICENSE` read: "MIT License Copyright (c) Microsoft Corporation") | Logging in VS Code | https://github.com/microsoft/vscode-spdlog |
-| @vscode/sqlite3 (inside code-server, **APK-shipped**) | 5.1.12-vscode, `build/Release/vscode-sqlite3.node` -> `libsqlite3node.so` | BSD-3-Clause (`package.json` "license": "BSD-3-Clause"; `LICENSE` read - MapBox BSD-3 text; SQLite itself is public domain) | VS Code's state DB | https://github.com/microsoft/vscode-node-sqlite3 |
-| @vscode/native-watchdog (inside code-server, **APK-shipped**) | 1.4.6, `build/Release/watchdog.node` -> `libwatchdog.so` | MIT (`LICENSE` read: "MIT License Copyright (c) Microsoft Corporation") | VS Code's native watchdog used by code-server | https://github.com/microsoft/vscode-native-watchdog |
-| argon2 (inside code-server, **APK-shipped only if the licence holds**) | 0.44.0 (code-server's own `node_modules`), `build/Release/argon2.node` -> `libargon2.so` | MIT (`LICENSE` read in the deb: "The MIT License (MIT) Copyright (c) 2015 Ranieri Althoff"); links the phc-winner-argon2 reference implementation (CC0-1.0 / Apache-2.0 dual) | Password hashing for code-server's own auth (still started with `--auth password`) | https://github.com/ranisalt/node-argon2 |
-| kerberos (inside code-server, **APK-shipped**) | 2.1.1, `build/Release/kerberos.node` -> `libkerberos.so` | Apache-2.0 (`LICENSE` read: Apache License 2.0 text; `package.json` "license": "Apache-2.0") | VS Code's GSSAPI/Kerberos support (optional feature) | https://github.com/mongodb-js/kerberos |
-| jschardet (inside code-server) | 3.1.4 (VS Code dependency), pure JS, inside `lib/vscode/out/...` bundles | **LGPL-2.1+** (`package.json` "license": "LGPL-2.1+"). NOT shipped by us: it arrives as part of the run-time-downloaded code-server deb (D14 model), unmodified. Listed for the manager: if the rule "no LGPL at all" also covers run-time-fetched data, code-server must be patched/dropped (VS Code uses it for encoding detection). | Encoding detection when opening files | https://github.com/aadsm/jschardet |
-| indent-rainbow (oderwat) - **NOT shipped by us** | 8.3.1 (Open VSX, 2026-10-18 phase-3 demo), pure JS extension, run-time-installed via the WebView marketplace UI into `files/phase3/code-server/extensions/oderwat.indent-rainbow-8.3.1-universal` (dev-harness demo only; disappears with app data; policy for shipping extensions needs a manager decision before any product build) | MIT (`package.json` "license": "MIT"; `LICENSE.txt` MIT text in the unpacked tree) | Phase-3 item-10 stretch: proof that the VS Code/Open VSX marketplace round-trip works inside the app's WebView | https://open-vsx.org/extension/oderwat/indent-rainbow |
-| rustls (direct Rust crate, `pc/` receiver) | 0.23.46 (pinned `0.23` semver; crates.io license metadata read at fetch 2026-10-18) | Apache-2.0 OR ISC OR MIT | TLS 1.3 on the PC side of the link (D16: standard maintained crypto) | https://crates.io/crates/rustls ; https://github.com/rustls/rustls |
-| ring (direct Rust crate, `pc/` receiver) | 0.17.14 (pinned `0.17`; pulled by rustls's `ring` crypto provider and rcgen; crates.io license metadata read) | Apache-2.0 AND ISC (dual, as declared on crates.io) | SHA-256/ECC backend under rustls and rcgen | https://crates.io/crates/ring ; https://github.com/briansmith/ring |
-| rcgen (direct Rust crate, `pc/` receiver) | 0.14.10 (pinned `0.14`; crates.io license metadata read) | MIT OR Apache-2.0 | Generates the receiver's persistent self-signed TLS certificate at first run (pairing pins it) | https://crates.io/crates/rcgen ; https://github.com/rustls/rcgen |
-| jpeg-encoder (direct Rust crate, `pc/` receiver) | 0.6 (pinned `0.6`; crates.io license metadata read 2026-10-22 before first use) | MIT | Encodes PC webcam frames (640x480 RGB) as baseline JPEG for the phone's getUserMedia shim; no decoder, no image files written | https://crates.io/crates/jpeg-encoder ; https://github.com/vstroebel/jpeg-encoder |
-| windows (direct Rust crate, `pc/` receiver, Windows-only target) | 0.62.2 (pinned `0.62`; crates.io license metadata read 2026-10-18, re-read for the Phase-5 feature set 2026-10-19) | MIT OR Apache-2.0 | Bindings to Windows' own DLLs. Phase 4: WinUSB + SetupAPI for the AOA switch (item 8). **Phase 5 (added 2026-10-19 before first use):** Win32 windowing + input (`Win32_UI_WindowsAndMessaging`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_Graphics_Gdi`, `Win32_System_LibraryLoader`) and Windows' own hardware video path (`Win32_Media_MediaFoundation`, `Win32_Graphics_Direct3D11`, `Win32_Graphics_Direct3D`, `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`). **Phase 9 (added 2026-10-21 before first use):** private desktops (`Win32_System_StationsAndDesktops`), the policy journal's registry values (`Win32_System_Registry`) and `PrintWindow` evidence capture (`Win32_Storage_Xps`). Same crate and license, no new component. Still no third-party component: every decoder, D3D11 device, desktop and window is the OS's own | https://crates.io/crates/windows ; https://github.com/microsoft/windows-rs |
-| busybox (Debian busybox-static, arm64) | 1.35.0-4+deb12u1+b1 `busybox-static_1.35.0-4+deb12u1+b1_arm64.deb` (`732c9135564fc71337e0e05fb4da4d11e6c28c1834bce3e405e575afef2a52f5`, 822,236 B, sha256 computed locally at download 2026-11-13; mirror `mirror.csclub.uwaterloo.ca` serves the same bytes, verified 2026-11-13), pinned in `LinuxSysroot.MANIFEST_JSON` | GPL-2.0-or-later (busybox's COPYING; Debian's package copyright states GPL-2.0-or-later - the T15-6 task records it as GPL-2.0; run-time-downloaded GPL binary - the DECISIONS D14 (pending manager) model as Notepad++: fetched BY THE USER'S PHONE, data only, never shipped in the APK, never executed by Android) | T15-6 Linux layer: the minimal arm64 userland CLI of the sysroot (fetched at run time, unpacked to files/linux/sysroot/busybox; the on-PATH shell/tool fallback for Linux apps) | https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_arm64.deb |
-| glibc (Debian libc6, arm64) | 2.36-9+deb12u14 `libc6_2.36-9+deb12u14_arm64.deb` (`01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4`, 2,324,660 B, sha256 computed locally at download 2026-11-13; mirror verified 2026-11-13), pinned in `LinuxSysroot.MANIFEST_JSON` | LGPL-2.1 (glibc sources; Debian package as distributed) | T15-6 Linux layer: the arm64 dynamic loader `ld-linux-aarch64.so.1` + the core glibc libs (libc/libm/libdl/libpthread/libresolv/libnss_dns/librt/libutil/libanl/libBrokenLocale) a dynamic arm64 Linux binary needs; run-time-downloaded LGPL library - see DECISIONS D14 (pending manager decision), same model as the dash row: data only, never shipped, never executed by Android | https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb |
-| Firefox (Mozilla official Linux ARM64 build) | 160.0 `linux-aarch64/en-US/firefox-160.0.tar.xz` (`0fd9e4fd7ab97f7b1eec42f70e809080679498ebabd78fd692f0b94f9b6bf92f`, 81,548,980 B - digest from Mozilla's own `SHA256SUMS` for the 160.0 release, read 2026-11-13; mirror `download-installer.cdn.mozilla.net` serves the same Content-Length, verified 2026-11-13), pinned in `LinuxSysroot.MANIFEST_JSON` | MPL-2.0 (Mozilla's Firefox licence; the in-app Browser engine GeckoView is also MPL-2.0) | T15-6 demo target: the first Linux app the Linux layer is built for (a dynamic arm64 glibc ELF, PT_INTERP `/lib/ld-linux-aarch64.so.1`), fetched at run time through Phase2Data.download (resume + sha), never shipped in the APK, never executed by Android directly | https://ftp.mozilla.org/pub/firefox/releases/160.0/linux-aarch64/en-US/firefox-160.0.tar.xz ; https://ftp.mozilla.org/pub/firefox/releases/160.0/SHA256SUMS |
+| Component | Version or commit | License | Used for | Source URL |
+|---|---|---|---|---|
+| Blacks-BlackBox (`Bcore`) | 40282a7bf4500948cfd598fc67e6e63114b26dd9 | Apache-2.0 (`android/engine/vendor/source/LICENSE`) | app virtualization engine (hidden guest apps) | https://github.com/Black00Z/Blacks-BlackBox |
+| BlackReflection (`:black-reflection`) and the annotation compiler (`:compiler`) | same commit | Apache-2.0 (the same repository `LICENSE`) | reflection helper; annotation processor at build time | https://github.com/Black00Z/Blacks-BlackBox |
+| Dobby | e9fe7fbecae47a2287e761080f8b1133cc22e8fa | Apache-2.0 (`android/engine/vendor/dobby/LICENSE`) | inline hooking in `libdobby.so` | https://github.com/jmpews/Dobby |
+| xDL | bundled in `vendor/source/Bcore/src/main/cpp/xdl` (same Blacks-BlackBox commit) | unknown (its notice is stripped from the bundled files; upstream xDL is MIT, to be restored before distribution) | ELF/linker helpers compiled into `libblackbox.so` | https://github.com/hexhacking/xDL |
+| FreeReflection (`com.github.tiann:FreeReflection`) | 3.2.2 | unknown | hidden-API access | https://github.com/tiann/FreeReflection |
+| toml4j (`com.moandjiezana.toml:toml4j`) | 0.7.2 | MIT (`pom.xml` inside the jar) | TOML parsing | https://github.com/mwanji/toml4j |
+| Gson (`com.google.code.gson:gson`) | 2.8.1 (via toml4j) | unknown (the pom inside the 2.8.1 jar has no license block) | JSON for toml4j | https://github.com/google/gson |
+| AndroidX appcompat (`androidx.appcompat:appcompat`) | 1.2.0 | unknown | engine UI base | https://developer.android.com/jetpack/androidx/releases/appcompat |
+| Material Components (`com.google.android.material:material`) | 1.3.0 | unknown | engine UI widgets | https://github.com/material-components/material-components-android |
+| JavaPoet (`com.squareup:javapoet`) | 1.13.0 | Apache-2.0 (`pom.xml` inside the jar) | code generation in `:compiler`, build time only | https://github.com/square/javapoet |
+| AutoService (`com.google.auto.service:auto-service`) | 1.1.1 | unknown | service registration in `:compiler`, build time only | https://github.com/google/auto/tree/main/service |
 
+## PC receiver (`pc/udreceiver`, versions from `pc/Cargo.lock`, licenses from `cargo metadata`)
 
-## Candidates (not used yet; licenses to confirm from the real LICENSE file)
+| Component | Version or commit | License | Used for | Source URL |
+|---|---|---|---|---|
+| rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | TLS between phone and PC | https://crates.io/crates/rustls |
+| ring | 0.17.14 | Apache-2.0 AND ISC | TLS crypto backend | https://crates.io/crates/ring |
+| rcgen | 0.14.10 | MIT OR Apache-2.0 | generates the receiver's certificate | https://crates.io/crates/rcgen |
+| jpeg-encoder | 0.6.1 | (MIT OR Apache-2.0) AND IJG | encodes webcam frames sent to the phone | https://crates.io/crates/jpeg-encoder |
+| windows | 0.62.2 | MIT OR Apache-2.0 | Win32 API: window, input, D3D11, Media Foundation, WASAPI, WinUSB | https://crates.io/crates/windows |
 
-| Component | Expected license | For |
-|---|---|---|
-| FEX / FEXCore | MIT | alternative translator (not chosen in Phase 2; D13 chose Box64) |
-| Winlator forks (Bionic/Ludashi/Bannerlator) | lineage carries GPL-3.0 contradictions (Ludashi badge MIT vs inherited GPL-3.0); Bannerlator states GPL-3.0 | NOT used; would need a manager GPL DECISIONS entry and targetSdk 28 exec-model rebuild |
-| BlackBox-family engines | check each fork | Android app virtualization (Phase 1 engine is in use above) |
-| ~~Node.js~~ | MIT | **IN USE** (Phase 3): see the In-use table |
-| ~~code-server (Coder)~~ | MIT | **IN USE** (Phase 3): see the In-use table |
-| Python | PSF | built-in tool |
-| Git | GPL-2.0 | built-in tool (DECISIONS entry needed) |
-| DXVK / VKD3D-Proton | zlib / LGPL | DirectX -> Vulkan |
-| Mesa Turnip | MIT | Vulkan driver for Adreno |
-| winget-pkgs manifests | MIT | Windows app catalog data |
-| Safe Exam Browser | MPL-2.0 (check) | study only for the PC lock; no code copied |
-| UsbDk (daynix) | Apache-2.0 (repo license read at github.com/daynix/UsbDk, 2026-10-19; re-read the LICENSE file bytes before shipping) | planned AOA-round route (SKIPS.md "AOA round"): gives user mode direct USB access by detaching the device from its current driver (MTP/WPD or none), needed to send AOA control requests 51/52/53 from the debugging-OFF user state; MSI installer, driver signed, admin once | https://github.com/daynix/UsbDk |
-| 7-Zip x64 installer | 26.04 `7z2604-x64.exe` (`d54bf805f9f3704d1e8db2fa3498ae7ef2df0312b40b558e7c71c734430a665d`) | LGPL-2.1-or-later with the unRAR restriction; data only, never committed | Phase-8 winget install path (silent /S under Wine) | https://www.7-zip.org/a/7z2604-x64.exe |
-| xmessage / x11-utils (Debian bookworm) | 7.7+5 `x11-utils_7.7+5_amd64.deb` (`64f2b157e6f00590c4d8633333bfdc890b66fc26ad61ce5e6f1fddcd0527ed1d`) | MIT/X11-family per package as distributed by Debian; data only | Phase-8 .deb path: data.tar unpacked into our rootfs, run through Box64 | https://deb.debian.org/debian/pool/main/x/x11-utils/x11-utils_7.7+5_amd64.deb |
-| Notepad++ x64 installer | 8.9.8.1 `npp.8.9.8.1.Installer.x64.exe` (`26f3bcced788fadbac4e7e577b430ea2ce6060cf3bcad993ef4612ecd7d743da`) | GPL-2.0 - see DECISIONS D14 (pending manager); data only, never committed | Phase-8 winget install path (nullsoft /S under Wine) | https://github.com/notepad-plus-plus/notepad-plus-plus/releases/tag/v8.9.8.1 |
+## Build tools (not shipped)
+
+| Component | Version or commit | License | Used for | Source URL |
+|---|---|---|---|---|
+| Android Gradle Plugin | 9.4.1 (`android/build.gradle.kts`) | unknown | builds the Android app and engine | https://developer.android.com/build/releases/gradle-plugin |
+| Gradle | 9.8.1 (`android/gradlew`) | unknown | build runner | https://gradle.org |
+| Android SDK platform | android-37.2 (compileSdk 37, `android/app/build.gradle.kts`) | unknown | compile against the platform | https://developer.android.com/studio |
+| Android NDK | 26.1.10909125 (`android/engine/build.gradle.kts`) | unknown | compiles `libblackbox.so` and `libdobby.so` | https://developer.android.com/ndk |
+| CMake | not pinned (AGP default from the SDK) | unknown | engine native build | https://cmake.org |
+| Rust toolchain | rustc 1.99.1, cargo 1.99.1 (this machine) | unknown | builds the PC receiver | https://www.rust-lang.org |
+
+## Transitive dependencies
+
+Commands used on 2026-12-09:
+
+- `./gradlew :app:dependencies --configuration debugRuntimeClasspath` (from `android/`), which
+  resolved the app's whole runtime classpath (the largest groups: `androidx.*`, Kotlin stdlib
+  2.2.10, `com.google.android.material`, `org.mozilla.geckoview`, `com.moandjiezana.toml`,
+  `com.github.tiann:FreeReflection`, `androidx.media3` 1.11.1 via GeckoView);
+- `cargo tree` and `cargo metadata --format-version 1` (from `pc/`), 78 packages in the receiver's
+  tree.
+
+**GPL, LGPL and AGPL check:** none found among the Maven/Gradle or the Rust dependencies.
+
+Two items are flagged, both from GeckoView:
+
+1. **GeckoView itself is MPL-2.0.** That is a file-level copyleft license: if we modify GeckoView
+   source, the modified files must be published. We ship the AAR unmodified. Its source is
+   published at https://hg.mozilla.org/releases/mozilla-release.
+2. **GeckoView bundles `liblgpllibs.so`, which is LGPL** (`lib/arm64-v8a/liblgpllibs.so`
+   inside the universal and arm64 APKs: GeckoView ships for arm64-v8a only, so the x86_64 APK
+   does not carry it; the license text inside `assets/omni.ja` lists GNU LGPL 2.1
+   and 3.0). LGPL is not covered by the owner's written OK yet: **this row needs the owner's
+   decision, and the APK must let a user relink/replace that library before distribution**
+   (an LGPL requirement). Reported to the owner on 2026-12-09; not resolved here.
+
+### Licences screen check
+
+`android/app/src/main/java/dev/unifieddesktop/app/HomeActivity.kt` shows GeckoView (MPL-2.0);
+"Blacks-BlackBox, Dobby, AndroidX, Material Components, Gson and the Kotlin standard library"
+(Apache-2.0); and "xDL, FreeReflection and toml4j" (MIT).
+
+Components compiled into the APK that the screen does not name:
+
+- `androidx.media3` (ExoPlayer) 1.11.1, pulled in by GeckoView; arguably covered by the generic
+  word "AndroidX", but it is a separate library family.
+- `kotlinx-coroutines-core` 1.9.0, pulled in by `androidx.lifecycle`; not the Kotlin standard
+  library and not named.
+- `org.jetbrains:annotations` 23.0.0 and `org.jspecify:jspecify` 1.0.0 (annotations only), not
+  named.
+
+The screen also states the licenses of four components whose license could not be read from the
+cached artifacts (see the "unknown" rows above); the screen text and this file must be made to
+agree before a release.
