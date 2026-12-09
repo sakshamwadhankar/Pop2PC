@@ -621,19 +621,7 @@ class HomeActivity : Activity() {
         page.addView(section("ABOUT"))
         val aCard = card()
         aCard.addView(infoRow("Version", appVersion()))
-        aCard.addView(infoRow("Licences", "View") {
-            AlertDialog.Builder(this)
-                .setTitle("Licences")
-                .setMessage(
-                    "This app includes these open-source components:\n" +
-                        "• GeckoView (Mozilla Public License 2.0). Source: https://hg.mozilla.org/releases/mozilla-release\n" +
-                        "• Blacks-BlackBox, Dobby, AndroidX, Material Components, Gson and the Kotlin standard library (Apache License 2.0)\n" +
-                        "• xDL, FreeReflection and toml4j (MIT License)\n\n" +
-                        "The full list is in the project's THIRD_PARTY.md file.",
-                )
-                .setPositiveButton("Close", null)
-                .show()
-        })
+        aCard.addView(infoRow("Licences", "View") { showLicences() })
         aCard.addView(infoRow("Privacy", "View") {
             AlertDialog.Builder(this)
                 .setTitle("Privacy")
@@ -878,6 +866,77 @@ class HomeActivity : Activity() {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
     }
 
+    /**
+     * B-168: the licence texts and the NOTICE file ship in assets/licenses/ and are listed
+     * here one row per file. The names and the texts are read off the UI thread, then shown
+     * on it; nothing is hard-coded except the short summary above the list.
+     */
+    private fun showLicences() {
+        val app = applicationContext
+        Thread {
+            val names = try {
+                app.assets.list(LICENCE_ASSET_DIR)?.toList().orEmpty()
+            } catch (t: Throwable) {
+                emptyList()
+            }
+            val rows = licenceRows(names)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (rows.isEmpty()) {
+                    toast("The licence files are missing from this build.")
+                    return@runOnUiThread
+                }
+                val list = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(4))
+                }
+                for (name in rows) {
+                    list.addView(infoRow(licenceTitle(name), "View") { showLicenceText(name) })
+                }
+                val scroll = ScrollView(this).apply {
+                    isFillViewport = true
+                    addView(list)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Licences")
+                    .setMessage(LICENCE_SUMMARY)
+                    .setView(scroll)
+                    .setPositiveButton("Close", null)
+                    .show()
+            }
+        }.start()
+    }
+
+    /** Second dialog: the whole text of one file, scrollable. */
+    private fun showLicenceText(name: String) {
+        val app = applicationContext
+        Thread {
+            val text = try {
+                app.assets.open("$LICENCE_ASSET_DIR/$name").bufferedReader().use { it.readText() }
+            } catch (t: Throwable) {
+                "Could not read $name: ${t.message}"
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val body = label(text, 12f, ui.secondary).apply {
+                    typeface = Typeface.MONOSPACE
+                    setLineSpacing(ui.dpf(3f), 1f)
+                    setTextIsSelectable(true)
+                    setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(8))
+                }
+                val scroll = ScrollView(this).apply {
+                    isFillViewport = true
+                    addView(body, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(licenceTitle(name))
+                    .setView(scroll)
+                    .setPositiveButton("Close", null)
+                    .show()
+            }
+        }.start()
+    }
+
     private fun appVersion(): String = try {
         packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1"
     } catch (_: Throwable) {
@@ -975,6 +1034,44 @@ class HomeActivity : Activity() {
 
     companion object {
         private const val REQ_NOTIFICATIONS = 40
+        private const val LICENCE_ASSET_DIR = "licenses"
+
+        private const val LICENCE_SUMMARY =
+            "This app includes these open-source components:\n" +
+                "• GeckoView (Mozilla Public License 2.0); its bundled liblgpllibs.so (GNU LGPL 2.1 and 3.0). Sources: https://hg.mozilla.org/releases/mozilla-release\n" +
+                "• Blacks-BlackBox, Dobby, AndroidX, media3 ExoPlayer, Material Components, Gson, kotlinx-coroutines-core, org.jetbrains annotations, jspecify and the Kotlin standard library (Apache License 2.0)\n" +
+                "• xDL, FreeReflection and toml4j (MIT License)\n\n" +
+                "Each file below holds the full text; NOTICE.txt lists every component with its " +
+                "version, license, source and copyright line. The list also ships in the " +
+                "project's THIRD_PARTY.md file."
+    }
+}
+
+/**
+ * B-168, pure so it can be unit-tested without Android: the rows of the Licences dialog.
+ * NOTICE.txt (the component list) comes first, the rest follow by name, case-insensitively.
+ * Only names the assets folder actually returned are listed, and only plain file names are
+ * accepted, so a stray directory entry cannot escape assets/licenses/.
+ */
+internal fun licenceRows(names: Collection<String>): List<String> =
+    names
+        .filter { it.isNotBlank() && !it.contains('/') && !it.contains('\\') && it.endsWith(".txt", true) }
+        .distinct()
+        .sortedWith(compareBy({ it != "NOTICE.txt" }, { it.lowercase() }))
+
+/** The row label for one licence file. */
+internal fun licenceTitle(fileName: String): String = when (fileName) {
+    "NOTICE.txt" -> "Components and notices"
+    "Apache-2.0.txt" -> "Apache License 2.0"
+    "MPL-2.0.txt" -> "Mozilla Public License 2.0"
+    "LGPL-2.1.txt" -> "GNU Lesser GPL 2.1"
+    "LGPL-3.0.txt" -> "GNU Lesser GPL 3.0"
+    "GPL-3.0.txt" -> "GNU GPL 3.0"
+    else -> when {
+        fileName.startsWith("MIT-", ignoreCase = true) ->
+            "MIT License: " + fileName.removePrefix("MIT-").removePrefix("mit-").removeSuffix(".txt")
+        fileName.endsWith(".txt", ignoreCase = true) -> fileName.dropLast(4)
+        else -> fileName
     }
 }
 

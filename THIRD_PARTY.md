@@ -82,24 +82,20 @@ Two items are flagged, both from GeckoView:
    and 3.0). Owner's written OK, 2026-12-09: "I approve shipping GeckoView's liblgpllibs.so
    under the LGPL, with the LGPL license text and a source link included in the app."
    The library is packaged as a separate, replaceable file (useLegacyPackaging = true, no static
-   link). The LGPL text and the source link are still missing from the app: see BUGS.md B-168.
+   link). The LGPL text and the source link ship in assets/licenses/ (B-168).
 
 ### Licences screen check
 
-`android/app/src/main/java/dev/unifieddesktop/app/HomeActivity.kt` shows GeckoView (MPL-2.0);
-"Blacks-BlackBox, Dobby, AndroidX, Material Components, Gson and the Kotlin standard library"
-(Apache-2.0); and "xDL, FreeReflection and toml4j" (MIT).
+Since B-168, `android/app/src/main/java/dev/unifieddesktop/app/HomeActivity.kt` shows a short
+summary (GeckoView MPL-2.0 with its bundled liblgpllibs.so under LGPL 2.1/3.0; the Apache-2.0
+components; the MIT components) and, below it, one row per file in
+`android/app/src/main/assets/licenses/`. A tap opens that file's full text in a second, scrollable
+dialog. The rows are built by `licenceRows` and titled by `licenceTitle`, both pure top-level
+functions tested by `LicenceAssetsTest`.
 
-Components compiled into the APK that the screen does not name:
-
-- `androidx.media3` (ExoPlayer) 1.11.1, pulled in by GeckoView; arguably covered by the generic
-  word "AndroidX", but it is a separate library family.
-- `kotlinx-coroutines-core` 1.9.0, pulled in by `androidx.lifecycle`; not the Kotlin standard
-  library and not named.
-- `org.jetbrains:annotations` 23.0.0 and `org.jspecify:jspecify` 1.0.0 (annotations only), not
-  named.
-
-The licenses the screen states are now confirmed from real sources: Apache-2.0 for AndroidX,
-Material Components, Gson and the Kotlin standard library (Maven POMs and the Gson license file),
-and MIT for xDL and FreeReflection (their repository LICENSE files). What remains is the missing
-components listed above and the missing license texts in the app (BUGS.md B-168).
+The Apache-2.0 names in the summary include media3 ExoPlayer 1.11.1, kotlinx-coroutines-core
+1.9.0, `org.jetbrains:annotations` 23.0.0 and `org.jspecify:jspecify` 1.0.0, which the dialog
+did not name before. The licenses stated there are confirmed from real sources: Apache-2.0 for
+AndroidX, Material Components, Gson, media3, coroutines and the Kotlin standard library (Maven
+POMs, the Gson license file and the projects' LICENSE files), and MIT for xDL, FreeReflection and
+toml4j (their repository LICENSE files).

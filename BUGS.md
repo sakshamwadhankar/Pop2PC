@@ -10,6 +10,8 @@ in code that already exists; the coding agent logs it and reports it, and the ow
 - IDs continue the old numbering. Code comments that cite an old ID still point at the right
   row. New IDs start at B-152.
 
+B-168 fixed 2026-12-09, code-only (not checked on a phone).
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -43,5 +45,4 @@ in code that already exists; the coding agent logs it and reports it, and the ow
 | B-165 | The audio path buffers by design: a 60 ms jitter target plus a 60 ms device top-up (a median delay of 128 ms was measured in an earlier round, not re-measured). | `pc/udreceiver/src/audio.rs` (`JITTER_TARGET_PACKETS`, device top-up) | code-only | minor |
 | B-166 | If both the receiver and its lock-guard are killed, the PC stays on the lock desktop until the next `view` or `lock-recover`. | `pc/udreceiver/src/lock.rs` (`start_guard`, `cmd_guard`, journal recovery) | code-only | major |
 | B-167 | Release builds run debug work: `probeGuestSignatures` runs on every moved guest activity and the engine logs `B1_SERVICE_*` lines on every service call. | `GuestPresentationHost.java` `moveAfterResume`, `B1_SERVICE` patches in `android/engine/fetch-source.sh` | code-only | minor |
-| B-168 | The licences screen lists names only; the app ships no license texts or NOTICE files, which must be fixed before a Play release. | `HomeActivity.kt` licences dialog | code-only | major |
 | B-169 | `android/gradlew` is a custom bash script with no `gradlew.bat` and no Gradle wrapper jar, so Windows builds need Git Bash or WSL. | `android/gradlew` | code-only | minor |
