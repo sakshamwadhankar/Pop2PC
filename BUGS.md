@@ -31,6 +31,26 @@ the up-to-10 ms queue wait the old code hid, so the reported number is honest wh
 latency drops; under matched phone conditions (the same binary re-measured at 97.9 ms after the
 phone drifted) the fix measured 84.2-88.0 ms. Kept: same or better, nothing broke.
 
+B-155 tried 2026-12-10, phone: tried, no gain. The waitable-object swap chain was built, the
+HRESULT checked (the max-frame-latency=1 log now only prints on real success), and each frame
+waited on the handle - but the interleaved A/B on the phone (p50 92.2/94.0 without vs 94.0 with)
+showed no difference on a mostly-still desktop, which never queues frames ahead. Reverted; the
+row stays open.
+
+B-161 fixed 2026-12-10, phone, p50 91.6 -> 89.6 ms (within noise; this phone's encoder accepts
+all keys, so the ladder is a no-op here - the win is the tested robustness on picky codecs).
+
+B-157 fixed 2026-12-10, phone, p50 89.6 -> 91.0 ms (within noise; the still desktop no longer
+reads as ABR pressure).
+
+B-160 fixed 2026-12-10, phone, p50 91.0 -> 89.4 ms (no latency change).
+
+B-159 fixed 2026-12-10, phone, p50 89.4 -> 90.2 ms (no latency change).
+
+B-156 fixed 2026-12-10, phone, p50 89.7 -> 91.7 ms (no latency change).
+
+B-158 fixed 2026-12-10, phone, p50 90.2 -> 89.7 ms (no latency change).
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -50,12 +70,6 @@ phone drifted) the fix measured 84.2-88.0 ms. Kept: same or better, nothing brok
 | B-123 | The B-115 proof needs an unattended phone; on an attended phone the owner tapped Yes during the run, so the deny path and the 300 s "no video before Yes" proof stay unproven. | test condition for `Phase4LinkService.kt` pairing gate | phone | minor |
 | B-154 | One PC thread flushes input, decodes and presents with vsync, so input waits behind decoding and Present. | `pc/udreceiver/src/view.rs` `pipeline_loop` | code-only | major |
 | B-155 | `SetMaximumFrameLatency(1)` is called on a swap chain created without `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` (documented to fail with `DXGI_ERROR_INVALID_CALL`); the result is ignored and the log still says max-frame-latency=1. | `pc/udreceiver/src/view.rs` `create_swap_chain`, `swap_chain_flags` | code-only | major |
-| B-156 | The decoder input type is fixed at 30 fps and 1920x1080 and every sample gets a 333,333 (100 ns) duration, whatever the stream. | `pc/udreceiver/src/view.rs` `set_input_type`, `feed` | code-only | minor |
-| B-157 | Adaptive bitrate reads a still desktop (about 1 fps of keep-alive frames) as network pressure: it steps the bitrate down and asks for a keyframe exactly when motion starts. | `Phase5Abr.kt` `step` | code-only | major |
-| B-158 | `governorRestoreResolution` calls `setTargetFps` on the encoder that `swapEncoder` just stopped. | `Phase5Session.kt` `governorRestoreResolution`, `swapEncoder` | code-only | minor |
-| B-159 | `KEY_LEVEL 0x2001` is not H.264 level 5.1 (`AVCLevel51` is `0x8000`); it is set only above 8192 macroblocks. | `Phase5Encoder.kt` `baseFormat` | code-only | minor |
-| B-160 | `KEY_INTRA_REFRESH_PERIOD` is always set, because `prepare` passes `includeIntraRefresh = true`, unlike what its comment says. | `Phase5Encoder.kt` `prepare`, `optionalKeysFor` | code-only | minor |
-| B-161 | If the encoder rejects one optional key, all optional keys are dropped, including `KEY_LOW_LATENCY`. | `Phase5Encoder.kt` `prepare` | code-only | major |
 | B-162 | Guest input opens a new LocalSocket for every event on the host UI thread, and the guest side can wait up to 500 ms for it. | `AndroidWindowContent.kt` `guestInput`, `GuestPresentationHost.java` `handleInput` | code-only | major |
 | B-163 | The mouse wheel, right and middle clicks and Unicode text never reach guest apps; the Android window forwards a single touch stream and keys only. | `Phase6Window.kt` `wheel`, `AndroidWindowContent.kt` `onTouchEvent`/`key`, `GuestPresentationHost.dispatchGuestTouch` | code-only | major |
 | B-164 | A refused display-first launch leaves an engine activity record behind: the record is created before `startActivity`, which then throws and returns -1. | `ActivityStack.newActivityRecord` (patch applied by `android/engine/fetch-source.sh`) | code-only | minor |
