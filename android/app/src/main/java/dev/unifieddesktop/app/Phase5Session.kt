@@ -312,7 +312,8 @@ class Phase5Session(
         activeBitrate = planBitrate
         abrState = Phase5Abr.State(planBitrate)
         // Keep the current stage's pacing (the ladder raises fps on later recovery rungs).
-        old.setTargetFps(activeFps)
+        // B-158: pace the NEW encoder - swapEncoder stopped `old` before this line ran.
+        encoder?.setTargetFps(activeFps)
         return "restored full ${dw}x$dh at plan bitrate (${activeFps} fps pacing kept)"
     }
 
