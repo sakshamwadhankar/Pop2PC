@@ -235,6 +235,7 @@ fn print_usage() {
          udreceiver view --addr <ip:port|auto> [--seconds <s>] [--soft] [--lock|--no-lock]\n  \
          \x20        [--lock-max-seconds <s>] [--freeze-video-after <s>] [--policies]   \
          full-screen desktop\n  \
+         \x20        [--type-test <n>] type n keys 400 ms apart, print LATSUMMARY, exit\n  \
          \x20        (Exit button on the locked desktop; Esc closes desktop menus, F11 windowed)\n  \
          udreceiver lock-status                          input desktop, lock state, journal, hook counters\n  \
          udreceiver lock-exit                            signal a running lock to exit (named event)\n  \
@@ -441,6 +442,8 @@ fn cmd_view(rest: &[String]) -> ExitCode {
     let lock_flag = rest.iter().any(|a| a == "--lock");
     let no_lock = rest.iter().any(|a| a == "--no-lock");
     let policies = rest.iter().any(|a| a == "--policies");
+    // Typing-latency meter: type n keys, print one LATSUMMARY, exit. 0 = off.
+    let type_test: u32 = flag(rest, "--type-test", "0").parse().unwrap_or(0);
     let lock_max_seconds: u64 = flag(rest, "--lock-max-seconds", "0").parse().unwrap_or(0);
     let freeze_video_after: u64 = flag(rest, "--freeze-video-after", "0").parse().unwrap_or(0);
     let lock = if no_lock {
@@ -465,6 +468,7 @@ fn cmd_view(rest: &[String]) -> ExitCode {
         freeze_video_after,
         policies,
         no_vsync,
+        type_test,
     };
     match view::run(&addr, &opts, &id, &store) {
         Ok(()) => ExitCode::SUCCESS,

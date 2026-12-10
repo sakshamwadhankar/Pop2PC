@@ -263,6 +263,9 @@ pub struct ViewOptions {
     pub policies: bool,
     /// Phase 12 B2: present without vsync (tearing allowed). Off by default.
     pub no_vsync: bool,
+    /// `--type-test <N>`: after video is up, type N keys 400 ms apart, print one LATSUMMARY
+    /// line and exit through the normal path. 0 = off (the normal view).
+    pub type_test: u32,
 }
 
 pub fn run(
@@ -426,6 +429,15 @@ pub fn run(
         .spawn(move || stats_loop(sh2))
         .map_err(|e| format!("spawn stats: {e}"))?;
 
+    // `--type-test <N>`: a background thread types N keys once video is up and then ends the
+    // view through the Exit path, so a latency run is one command from start to finish.
+    let type_test = if opts.type_test > 0 {
+        println!("[{TAG}] type-test: {} keys, 400 ms apart, then LATSUMMARY and exit", opts.type_test);
+        Some(spawn_type_test(hwnd, &shared, opts.type_test))
+    } else {
+        None
+    };
+
     // PeekMessage instead of a blocking GetMessage: the Exit button, the watchdog, `lock-exit`
     // and the pipeline all raise a flag that must be noticed within one tick, and a blocking
     // GetMessage would sit on WM_QUIT until something else woke the queue.
@@ -477,7 +489,11 @@ pub fn run(
             }
         }
     }
-    let r = pipeline.join().map_err(|_| "pipeline panicked")?;    let _ = stats.join();
+    let r = pipeline.join().map_err(|_| "pipeline panicked")?;
+    if let Some(t) = type_test {
+        let _ = t.join();
+    }
+    let _ = stats.join();
     println!("[{TAG}] window closed");
     r
 }
@@ -1663,6 +1679,68 @@ fn nearest_epoch(v: i64, now: i64) -> i64 {
     v + ((now - v + SPAN / 2).div_euclid(SPAN)) * SPAN
 }
 
+/// Every completed LATSTAGE of the current run, for `--type-test`. Cleared when the test
+/// starts so a summary never mixes two runs.
+static LAT_RECORDS: Mutex<Vec<LatRecord>> = Mutex::new(Vec::new());
+
+/// One LATSTAGE in milliseconds, kept so the type test can compute percentiles.
+#[derive(Debug, Clone, Copy, Default)]
+struct LatRecord {
+    total: f64,
+    pc_phone: f64,
+    recv_dispatch: f64,
+    dispatch_drawn: f64,
+    drawn_encoded: f64,
+    encoded_rx: f64,
+    rx_presented: f64,
+}
+
+/// Percentiles of one stage set (p50/p90/p95/max) plus the sample count.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LatSummary {
+    pub n: usize,
+    pub p50: f64,
+    pub p90: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
+/// Linear-interpolated percentile of an **unsorted** slice: position = (n-1)*p, then
+/// interpolate between the two neighbouring order statistics. Pure, so the LATSUMMARY numbers
+/// are tested without a window, a phone or a clock.
+///
+/// Empty input (or only non-finite values) gives an all-zero summary with n=0, never NaN:
+/// a run that produced no report must print zeros, not a nonsense number.
+pub fn summarize(values: &[f64]) -> LatSummary {
+    let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return LatSummary::default();
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    LatSummary {
+        n: v.len(),
+        p50: percentile_sorted(&v, 0.50),
+        p90: percentile_sorted(&v, 0.90),
+        p95: percentile_sorted(&v, 0.95),
+        max: *v.last().unwrap_or(&0.0),
+    }
+}
+
+fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let p = p.clamp(0.0, 1.0);
+    let pos = (sorted.len() - 1) as f64 * p;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        sorted[lo]
+    } else {
+        sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64)
+    }
+}
+
 /// A phone latency report waiting for its frame (phone microseconds, PC time for t_pc).
 struct PendingLat {
     seq: u32,
@@ -1679,20 +1757,147 @@ struct PendingLat {
 fn print_latstage(l: &PendingLat, rx: i64, shown: i64) {
     let ms = |a: f64, b: f64| (b - a) / 1000.0;
     let (rx, shown) = (rx as f64, shown as f64);
+    let rec = LatRecord {
+        total: ms(l.t_pc, shown),
+        pc_phone: ms(l.t_pc, l.recv - l.off),
+        recv_dispatch: ms(l.recv, l.disp),
+        dispatch_drawn: ms(l.disp, l.drawn),
+        drawn_encoded: ms(l.drawn, l.enc),
+        encoded_rx: ms(l.enc - l.off, rx),
+        rx_presented: ms(rx, shown),
+    };
     println!(
         "[{TAG}] LATSTAGE seq={} total={:.1}ms pc>phone={:.1} recv>dispatch={:.1} \
          dispatch>drawn={:.1} drawn>encoded={:.1} encoded>pc_rx={:.1} pc_rx>presented={:.1} \
          (clock rtt {} us)",
         l.seq,
-        ms(l.t_pc, shown),
-        ms(l.t_pc, l.recv - l.off),
-        ms(l.recv, l.disp),
-        ms(l.disp, l.drawn),
-        ms(l.drawn, l.enc),
-        ms(l.enc - l.off, rx),
-        ms(rx, shown),
+        rec.total,
+        rec.pc_phone,
+        rec.recv_dispatch,
+        rec.dispatch_drawn,
+        rec.drawn_encoded,
+        rec.encoded_rx,
+        rec.rx_presented,
         l.rtt
     );
+    if let Ok(mut v) = LAT_RECORDS.lock() {
+        if v.len() < 4096 {
+            v.push(rec);
+        }
+    }
+}
+
+/// One summary line for a whole type-test run. Percentiles of the total plus a p50 for every
+/// stage, so the report always shows where the time goes.
+fn print_lat_summary(sent: u32, recs: &[LatRecord]) {
+    let all = |f: fn(&LatRecord) -> f64| summarize(&recs.iter().map(f).collect::<Vec<_>>());
+    let total = all(|r| r.total);
+    let stage = |name: &str, f: fn(&LatRecord) -> f64| {
+        format!(" {name}_p50={:.1}", all(f).p50)
+    };
+    println!(
+        "[{TAG}] LATSUMMARY n={} sent={sent} p50={:.1} p90={:.1} p95={:.1} max={:.1}{}{}{}{}{}{}",
+        total.n,
+        total.p50,
+        total.p90,
+        total.p95,
+        total.max,
+        stage("pc>phone", |r| r.pc_phone),
+        stage("recv>dispatch", |r| r.recv_dispatch),
+        stage("dispatch>drawn", |r| r.dispatch_drawn),
+        stage("drawn>encoded", |r| r.drawn_encoded),
+        stage("encoded>pc_rx", |r| r.encoded_rx),
+        stage("pc_rx>presented", |r| r.rx_presented),
+    );
+}
+
+/// One `a` key down or up into whichever window has the foreground (SendInput goes to the
+/// foreground window of this process's desktop; the type test focusses the view first).
+fn send_key_vk(vk: u16, down: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+        VIRTUAL_KEY,
+    };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                // KEYUP is the *up* flag; a down event must carry no flag at all.
+                dwFlags: if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe {
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// `--type-test <N>`: wait for the first presented frame (the phone's encoder and the flash
+/// probe must be live, or no key can be drawn), type `a` N times about 400 ms apart, wait 2 s,
+/// print one LATSUMMARY line, then leave through the same path as the Exit button.
+fn spawn_type_test(hwnd: HWND, shared: &Arc<Shared>, count: u32) -> std::thread::JoinHandle<()> {
+    let sh = shared.clone();
+    // HWND is not Send; the raw handle is, and every call below is made from this thread.
+    let raw = hwnd.0 as u64;
+    std::thread::Builder::new()
+        .name("p5-typetest".into())
+        .spawn(move || {
+            let hwnd = HWND(raw as *mut std::ffi::c_void);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while sh.presented.load(Ordering::SeqCst) == 0
+                && sh.running.load(Ordering::SeqCst)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if sh.presented.load(Ordering::SeqCst) == 0 {
+                println!("[{TAG}] type-test: no video frame arrived, no keys sent");
+                crate::lock::request_exit();
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                return;
+            }
+            // Only this run's reports count.
+            if let Ok(mut v) = LAT_RECORDS.lock() {
+                v.clear();
+            }
+            focus_window(hwnd);
+            std::thread::sleep(Duration::from_millis(500));
+            let mut sent = 0u32;
+            for _ in 0..count {
+                if !sh.running.load(Ordering::SeqCst) {
+                    break;
+                }
+                if !foreground_is(hwnd) {
+                    focus_window(hwnd);
+                }
+                send_key_vk(0x41, false); // 'a'
+                std::thread::sleep(Duration::from_millis(30));
+                send_key_vk(0x41, true);
+                sent += 1;
+                std::thread::sleep(Duration::from_millis(370));
+            }
+            // Let the last flash, its frame and its report arrive before summarizing.
+            std::thread::sleep(Duration::from_millis(2000));
+            let recs: Vec<LatRecord> = LAT_RECORDS
+                .lock()
+                .map(|v| v.clone())
+                .unwrap_or_default();
+            print_lat_summary(sent, &recs);
+            // The Exit button's path: flag first (the message loop checks it every tick), then
+            // WM_CLOSE, which also unblocks a PeekMessage-only loop.
+            sh.running.store(false, Ordering::SeqCst);
+            crate::lock::request_exit();
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        })
+        .expect("spawn p5-typetest")
 }
 
 impl Pipeline {
@@ -2809,5 +3014,65 @@ mod tests {
         assert_eq!(present_args(true), (0, 512));
         assert_eq!(swap_chain_flags(false), 0);
         assert_eq!(swap_chain_flags(true), 2048);
+    }
+
+    // ---------------------------------------------------------- type-test percentiles
+
+    /// No reports must print zeros, not NaN: an empty run is a real outcome.
+    #[test]
+    fn summary_of_nothing_is_zero() {
+        let s = summarize(&[]);
+        assert_eq!(s.n, 0);
+        assert_eq!((s.p50, s.p90, s.p95, s.max), (0.0, 0.0, 0.0, 0.0));
+        assert!(s.p50.is_finite() && s.p95.is_finite());
+    }
+
+    #[test]
+    fn summary_of_one_value_is_that_value() {
+        let s = summarize(&[7.5]);
+        assert_eq!(s.n, 1);
+        assert_eq!((s.p50, s.p90, s.p95, s.max), (7.5, 7.5, 7.5, 7.5));
+    }
+
+    /// Even count: the median sits halfway between the two middle values.
+    #[test]
+    fn summary_of_even_count_interpolates() {
+        let s = summarize(&[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(s.n, 4);
+        assert!((s.p50 - 2.5).abs() < 1e-9, "p50={}", s.p50);
+        assert!((s.p90 - 3.7).abs() < 1e-9, "p90={}", s.p90);
+        assert!((s.p95 - 3.85).abs() < 1e-9, "p95={}", s.p95);
+        assert_eq!(s.max, 4.0);
+    }
+
+    /// Odd count: the median is the middle element itself.
+    #[test]
+    fn summary_of_odd_count_is_the_middle() {
+        let s = summarize(&[10.0, 20.0, 30.0]);
+        assert_eq!(s.n, 3);
+        assert_eq!(s.p50, 20.0);
+        assert_eq!(s.max, 30.0);
+    }
+
+    /// Unsorted input must be sorted before the percentiles are taken, and the caller's slice
+    /// must not be reordered.
+    #[test]
+    fn summary_sorts_unsorted_input() {
+        let input = [42.0, 1.0, 13.0, 4.0, 9.0];
+        let s = summarize(&input);
+        assert_eq!(s.n, 5);
+        assert_eq!(s.p50, 9.0);
+        assert_eq!(s.max, 42.0);
+        assert_eq!(input, [42.0, 1.0, 13.0, 4.0, 9.0], "input was reordered");
+    }
+
+    /// A broken clock must not poison the summary; NaN is dropped, infinity is ignored.
+    #[test]
+    fn summary_drops_non_finite_values() {
+        let s = summarize(&[f64::NAN, 4.0, f64::INFINITY, 8.0]);
+        assert_eq!(s.n, 2);
+        assert_eq!(s.p50, 6.0);
+        assert_eq!(s.max, 8.0);
+        assert!(summarize(&[f64::NAN]).n == 0);
     }
 }

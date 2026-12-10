@@ -1,0 +1,104 @@
+# tools/latency-run.ps1 - one repeatable typing-latency run against the real phone.
+#
+# What it does, in this order (a run is only comparable if the order never changes):
+#   1. (re)installs the debug APK with adb;
+#   2. starts the app's link service (adb broadcast, no app UI needed);
+#   3. starts `udreceiver view --no-lock --type-test <n>` in the background;
+#   4. once the desktop is up, opens the Test window and arms the p6 probe chip, so every
+#      typed key makes a flash the phone can time;
+#   5. waits for the receiver to exit and prints the LATSUMMARY line it wrote.
+#
+# The log stays in $env:TEMP and is never written into the repository.
+#
+# Usage (Git Bash or PowerShell):
+#   powershell -ExecutionPolicy Bypass -File tools/latency-run.ps1 -Keys 50
+#   powershell -ExecutionPolicy Bypass -File tools/latency-run.ps1 -Keys 50 -Addr 10.47.20.149:47600
+#
+# If `-Addr auto` does not find the phone over USB tethering, take the tethering address
+# from `adb shell ip -4 addr` (the rndis/`usb0` interface) and pass it with -Addr.
+
+param(
+    [int]$Keys = 50,
+    [string]$Addr = "auto",
+    [string]$Serial = "2c0f6edc",
+    [switch]$NoInstall,
+    [switch]$KeepStayOn
+)
+
+$ErrorActionPreference = "Stop"
+
+$repo = Split-Path -Parent $PSScriptRoot
+$apk = Join-Path $repo "android\app\build\outputs\apk\debug\app-arm64-v8a-debug.apk"
+$exe = Join-Path $repo "pc\target\release\udreceiver.exe"
+if (-not (Test-Path $exe)) { $exe = Join-Path $repo "pc\target\debug\udreceiver.exe" }
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$log = Join-Path $env:TEMP "udreceiver-typetest-$stamp.log"
+$errLog = Join-Path $env:TEMP "udreceiver-typetest-$stamp.err.txt"
+
+function Adb([string[]]$AdbArgs) {
+    & adb -s $Serial @AdbArgs 2>&1 | Out-String
+}
+
+function Broadcast([string]$Extra, [string]$Value) {
+    Adb @("shell", "am", "broadcast", "-n", "dev.unifieddesktop.app/.HarnessReceiver",
+          "--es", $Extra, $Value)
+}
+
+Write-Host "== phone $Serial"
+$stayOld = (Adb @("shell", "settings", "get", "global", "stay_on_while_plugged_in")).Trim()
+Write-Host "stay_on_while_plugged_in was $stayOld"
+Adb @("shell", "svc", "power", "stayon", "usb") | Out-Null
+
+if (-not $NoInstall) {
+    Write-Host "== install $apk"
+    $install = Adb @("install", "-r", $apk)
+    if ($install -notmatch "Success") { Write-Host $install; throw "adb install failed" }
+}
+
+Write-Host "== fresh app process + link service"
+Adb @("shell", "am", "force-stop", "dev.unifieddesktop.app") | Out-Null
+Start-Sleep -Milliseconds 800
+Broadcast "phase11x" "link-start" | Out-Null
+Start-Sleep -Seconds 2
+
+Write-Host "== udreceiver view --addr $Addr --no-lock --type-test $Keys  -> $log"
+$recv = Start-Process -FilePath $exe `
+    -ArgumentList @("view", "--addr", $Addr, "--no-lock", "--type-test", "$Keys") `
+    -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
+
+# The probe needs the live shell, which only exists once the video session is up, and the
+# type test starts typing 500 ms after the first frame. So: open the Test window and arm the
+# chip as soon as the desktop answers, retrying until it does.
+$armed = $false
+$deadline = (Get-Date).AddSeconds(90)
+while ((Get-Date) -lt $deadline -and -not $recv.HasExited) {
+    $open = Broadcast "phase4x" "p6:open:test"
+    Start-Sleep -Milliseconds 300
+    $arm = Broadcast "phase4x" "p6:probe-chip on"
+    if ($arm -match "probe=on") { $armed = $true; break }
+    Start-Sleep -Milliseconds 700
+}
+if (-not $armed) { Write-Host "WARNING: probe chip never armed (no live desktop?)" }
+
+if (-not $recv.HasExited) {
+    if (-not $recv.WaitForExit(300000)) {
+        Write-Host "WARNING: receiver still running after 300 s, stopping it"
+        Stop-Process -Id $recv.Id -Force
+    }
+}
+
+if (-not $KeepStayOn) {
+    Adb @("shell", "settings", "put", "global", "stay_on_while_plugged_in", $stayOld) | Out-Null
+}
+
+Write-Host "== receiver exit code $($recv.ExitCode)"
+$summary = Select-String -Path $log -Pattern "LATSUMMARY" | Select-Object -Last 1
+if ($summary) {
+    Write-Host $summary.Line
+} else {
+    Write-Host "NO LATSUMMARY in $log"
+    Get-Content $log -Tail 15 | Write-Host
+}
+Write-Host "log: $log"
+Write-Host "err: $errLog"
+exit $(if ($summary) { 0 } else { 1 })
