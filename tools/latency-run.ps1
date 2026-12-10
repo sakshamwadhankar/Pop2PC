@@ -35,29 +35,51 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $log = Join-Path $env:TEMP "udreceiver-typetest-$stamp.log"
 $errLog = Join-Path $env:TEMP "udreceiver-typetest-$stamp.err.txt"
 
-function Adb([string[]]$AdbArgs) {
-    & adb -s $Serial @AdbArgs 2>&1 | Out-String
+function Invoke-Adb([string[]]$AdbArgs) {
+    # B-170: this was `function Adb` calling `& adb`. PowerShell resolves function names
+    # case-insensitively and before PATH executables, so `& adb` called THIS function again
+    # and every run died with CallDepthOverflow on the first adb call, before measuring.
+    # B-172: with $ErrorActionPreference = 'Stop', Windows PowerShell 5.1 turns the FIRST
+    # stderr line of a native command under 2>&1 into a terminating error; some adb
+    # subcommands (monkey) write legitimate output to stderr. Relax the preference around
+    # the call so stderr is captured instead of killing the run.
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        return (& adb.exe -s $Serial @AdbArgs 2>&1 | Out-String)
+    } finally {
+        $ErrorActionPreference = $eap
+    }
 }
 
 function Broadcast([string]$Extra, [string]$Value) {
-    Adb @("shell", "am", "broadcast", "-n", "dev.unifieddesktop.app/.HarnessReceiver",
+    Invoke-Adb @("shell", "am", "broadcast", "-n", "dev.unifieddesktop.app/.HarnessReceiver",
           "--es", $Extra, $Value)
 }
 
 Write-Host "== phone $Serial"
-$stayOld = (Adb @("shell", "settings", "get", "global", "stay_on_while_plugged_in")).Trim()
+$stayOld = (Invoke-Adb @("shell", "settings", "get", "global", "stay_on_while_plugged_in")).Trim()
 Write-Host "stay_on_while_plugged_in was $stayOld"
-Adb @("shell", "svc", "power", "stayon", "usb") | Out-Null
+Invoke-Adb @("shell", "svc", "power", "stayon", "usb") | Out-Null
 
 if (-not $NoInstall) {
     Write-Host "== install $apk"
-    $install = Adb @("install", "-r", $apk)
+    $install = Invoke-Adb @("install", "-r", $apk)
     if ($install -notmatch "Success") { Write-Host $install; throw "adb install failed" }
 }
 
 Write-Host "== fresh app process + link service"
-Adb @("shell", "am", "force-stop", "dev.unifieddesktop.app") | Out-Null
+Invoke-Adb @("shell", "am", "force-stop", "dev.unifieddesktop.app") | Out-Null
 Start-Sleep -Milliseconds 800
+# B-171: a link-start broadcast to a freshly force-stopped app crashed it: the receiver's
+# startForegroundService() threw ForegroundServiceStartNotAllowedException (mAllowStartForeground
+# false - the app is in the background on Android 12+), and the shell cannot start the
+# non-exported service directly either ("Requires permission not exported from uid"). Bringing
+# the app's exported launcher activity (HomeActivity) up for a moment puts the process in the
+# foreground, which restores its right to start the FGS from the broadcast.
+Invoke-Adb @("shell", "monkey", "-p", "dev.unifieddesktop.app",
+             "-c", "android.intent.category.LAUNCHER", "1") | Out-Null
+Start-Sleep -Milliseconds 1200
 Broadcast "phase11x" "link-start" | Out-Null
 Start-Sleep -Seconds 2
 
@@ -88,7 +110,7 @@ if (-not $recv.HasExited) {
 }
 
 if (-not $KeepStayOn) {
-    Adb @("shell", "settings", "put", "global", "stay_on_while_plugged_in", $stayOld) | Out-Null
+    Invoke-Adb @("shell", "settings", "put", "global", "stay_on_while_plugged_in", $stayOld) | Out-Null
 }
 
 Write-Host "== receiver exit code $($recv.ExitCode)"

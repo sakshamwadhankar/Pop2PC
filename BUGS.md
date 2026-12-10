@@ -12,6 +12,17 @@ in code that already exists; the coding agent logs it and reports it, and the ow
 
 B-168 fixed 2026-12-09, code-only (not checked on a phone).
 
+B-170, B-171 and B-172 fixed 2026-12-10, code-only (PC-side harness, tools/latency-run.ps1; the
+phone baseline they enable was measured on the phone: p50 90.8 ms over USB tethering). B-170:
+`function Adb` shadowed adb.exe (PowerShell resolves functions before PATH executables,
+case-insensitively) and recursed into itself - CallDepthOverflow on the first adb call. B-171:
+the link-start broadcast reached HarnessReceiver, but its startForegroundService() threw
+ForegroundServiceStartNotAllowedException on the freshly force-stopped (background) app and the
+app crashed, so port 47600 never opened; the shell cannot start the non-exported service
+directly either, so the harness now brings the exported launcher activity up for a moment
+first. B-172: with $ErrorActionPreference = 'Stop', PowerShell 5.1 turns the first stderr line
+of a native command under 2>&1 into a terminating error (monkey writes stderr).
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
