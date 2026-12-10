@@ -82,4 +82,19 @@ class Phase5EncoderKeyLadderTest {
         assertEquals(MediaFormat.KEY_PRIORITY, optionalKeyDropOrder[optionalKeyDropOrder.size - 2])
         assertEquals(MediaFormat.KEY_LOW_LATENCY, optionalKeyDropOrder.last())
     }
+
+    /** B-160: the intra-refresh key is only present when the harness set a period > 0. */
+    @Test
+    fun intra_refresh_key_only_with_a_period_b160() {
+        assertTrue(intraRefreshKeys(0).isEmpty())
+        assertEquals(mapOf(MediaFormat.KEY_INTRA_REFRESH_PERIOD to 480), intraRefreshKeys(480))
+    }
+
+    /** B-159: above 8192 MBs the level is AVCLevel51 (0x8000), not the invalid 0x2001. */
+    @Test
+    fun level_above_8192_mbs_is_avc_level51_b159() {
+        assertEquals(null, h264LevelFor(8040)) // 1920x1080 fits level 4.2
+        assertEquals(0x8000, h264LevelFor(9000)) // 1920x1200 needs 5.1
+        assertEquals(MediaCodecInfo.CodecProfileLevel.AVCLevel51, h264LevelFor(9000))
+    }
 }

@@ -23,6 +23,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
+ * B-159 (pure): desktops above 8192 macroblocks need H.264 level 5.1 - the real constant
+ * AVCLevel51 (0x8000), not the invalid 0x2001 (8193) the format used to carry. Smaller
+ * desktops leave the level to the encoder (null).
+ */
+internal fun h264LevelFor(mbs: Int): Int? =
+    if (mbs > 8192) MediaCodecInfo.CodecProfileLevel.AVCLevel51 else null
+
+/**
+ * B-160 (pure): KEY_INTRA_REFRESH_PERIOD joins the optional set only when the harness
+ * measured a period (> 0); the shipped default of 0 leaves the key out entirely. The value
+ * is the period in macroblocks.
+ */
+internal fun intraRefreshKeys(period: Int): Map<String, Int> =
+    if (period > 0) mapOf(MediaFormat.KEY_INTRA_REFRESH_PERIOD to period) else emptyMap()
+
+/**
  * B-161: the fixed order in which optional keys are dropped when a codec rejects a configure.
  * One rejected key used to drop ALL optional keys - including KEY_LOW_LATENCY and
  * KEY_PRIORITY - which cost latency on every phone with one picky vendor key. The least
@@ -243,7 +259,7 @@ class Phase5Encoder(
     private fun optionalKeysFor(includeIntraRefresh: Boolean): Map<String, Int> {
         if (!includeIntraRefresh) return optionalKeys
         val m = LinkedHashMap(optionalKeys)
-        m[MediaFormat.KEY_INTRA_REFRESH_PERIOD] = Phase12Tuning.intraRefreshPeriod
+        m.putAll(intraRefreshKeys(Phase12Tuning.intraRefreshPeriod))
         return m
     }
 
@@ -266,7 +282,8 @@ class Phase5Encoder(
         // encoder otherwise picks a level that cannot hold the frame and start() fails (D8).
         // Levels 4.0-4.2 are unchanged for normal 1080p.
         val mbs = (width / 16) * (height / 16)
-        if (mbs > 8192) fmt.setInteger(MediaFormat.KEY_LEVEL, 0x2001) // H.264 level 5.1
+        // B-159: 0x2001 (8193) is not an H.264 level; level 5.1 is AVCLevel51 (0x8000).
+        h264LevelFor(mbs)?.let { fmt.setInteger(MediaFormat.KEY_LEVEL, it) }
         return fmt
     }
 
@@ -275,7 +292,7 @@ class Phase5Encoder(
             // B-161: on a rejected configure, drop ONE optional key at a time in the fixed
             // order (KEY_LOW_LATENCY and KEY_PRIORITY last) instead of dropping all of them,
             // and log the set that was finally applied.
-            val initial = LinkedHashMap<String, Int>(optionalKeysFor(includeIntraRefresh = true))
+            val initial = LinkedHashMap<String, Int>(optionalKeysFor(includeIntraRefresh = Phase12Tuning.intraRefreshPeriod > 0))
             if (Phase12Tuning.lowLatencyEncoder) initial.putAll(p12Keys())
             var configured: MediaCodec? = null
             val (applied, droppedKeys) = negotiateOptionalKeys(initial) { keys ->
