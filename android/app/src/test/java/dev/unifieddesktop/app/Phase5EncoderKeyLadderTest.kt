@@ -1,5 +1,6 @@
 package dev.unifieddesktop.app
 
+import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
