@@ -23,7 +23,9 @@ use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WPARAM,
+};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
@@ -72,7 +74,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetForegroundWindow,
-    LoadCursorW, PeekMessageW, SetCursor,
+    LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, QS_ALLINPUT, SetCursor,
     GetSystemMetrics, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     GWL_STYLE, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
@@ -461,7 +463,15 @@ pub fn run(
         if quit || !shared.running.load(Ordering::SeqCst) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        // B-153: wake at once on input instead of parking 10 ms per turn. Input arrives as
+        // window messages on this thread, so QS_ALLINPUT wakes the wait the moment a key or
+        // click queues; the 10 ms timeout stays so the exit flags above are still checked at
+        // least every 10 ms. The input timestamp is taken in the window proc at dispatch, so
+        // it now reflects arrival, not arrival-plus-up-to-10 ms.
+        let waited = unsafe { MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT) };
+        if waited == WAIT_FAILED {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     shared.running.store(false, Ordering::SeqCst);
     unsafe {
