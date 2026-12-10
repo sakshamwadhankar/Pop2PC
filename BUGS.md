@@ -23,6 +23,9 @@ directly either, so the harness now brings the exported launcher activity up for
 first. B-172: with $ErrorActionPreference = 'Stop', PowerShell 5.1 turns the first stderr line
 of a native command under 2>&1 into a terminating error (monkey writes stderr).
 
+B-152 fixed 2026-12-10, phone, p50 90.8 -> 86.3 ms (USB tethering, median of 3 x 50 keys;
+the return path encoded>pc_rx went 6.1 -> 4.3 ms - Nagle held the phone's small writes).
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -40,7 +43,6 @@ of a native command under 2>&1 into a terminating error (monkey writes stderr).
 | B-115 | Desktop video and the desktop display can reach a PC the user has not approved: with no trusted PC, the phone still answered `video-on` and `display` while the pairing code was on screen. The gate fix is in the code; the full live proof (deny path, 300 s with no frames) is still owed. | `Phase4LinkService.kt` (control gate), `Phase5Session.kt` (`onControlMessage(gateOpen)`), `Phase4Protocol.kt` (`mayProcessChannel`) | phone | blocker |
 | B-118 | Files > Delete froze the whole desktop: the confirmation dialog used the private display's view context (no window token), the `BadTokenException` killed the UI thread and the PC could not dismiss the ANR. The modal panel replacement is unverified on a device. | `ShellRoot` confirm panel in `Phase6Shell.kt`, delete path in `Phase11Files.kt` | phone | blocker |
 | B-123 | The B-115 proof needs an unattended phone; on an attended phone the owner tapped Yes during the run, so the deny path and the 300 s "no video before Yes" proof stay unproven. | test condition for `Phase4LinkService.kt` pairing gate | phone | minor |
-| B-152 | The phone keeps Nagle's algorithm on: `tcpNoDelay` is set only when `Phase12Tuning.tcpNoDelay` is true, and it defaults to false. | `Phase4LinkService.kt` `sessionThread`, `Phase12Tuning.kt` | code-only | major |
 | B-153 | The PC window loop sleeps 10 ms on every turn and the input timestamp is taken after that wait, so latency reports leave the sleep out. | `pc/udreceiver/src/view.rs` `run()` message loop, `now_us()` | code-only | major |
 | B-154 | One PC thread flushes input, decodes and presents with vsync, so input waits behind decoding and Present. | `pc/udreceiver/src/view.rs` `pipeline_loop` | code-only | major |
 | B-155 | `SetMaximumFrameLatency(1)` is called on a swap chain created without `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` (documented to fail with `DXGI_ERROR_INVALID_CALL`); the result is ignored and the log still says max-frame-latency=1. | `pc/udreceiver/src/view.rs` `create_swap_chain`, `swap_chain_flags` | code-only | major |

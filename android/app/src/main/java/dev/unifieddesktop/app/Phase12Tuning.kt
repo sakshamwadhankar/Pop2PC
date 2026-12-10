@@ -2,7 +2,8 @@ package dev.unifieddesktop.app
 
 /**
  * Phase 12 latency switches (B-051/B2). Every switch is off by default so a BEFORE run and an
- * AFTER run use the same build. The harness sets a named profile with
+ * AFTER run use the same build - except TCP_NODELAY, which B-152 ships ON by default (profile 0
+ * still turns it off for an A/B run). The harness sets a named profile with
  * `phase4x p12lat:0|1|2|3`; encoder keys are read at the next video start, so the link is
  * restarted for an A/B run.
  *
@@ -17,6 +18,9 @@ package dev.unifieddesktop.app
  * queue pressure, TCP_NODELAY on the PC side.
  */
 object Phase12Tuning {
+    /** B-152: the shipped TCP_NODELAY default; the field initializer uses it so a test can pin it. */
+    const val DEFAULT_TCP_NO_DELAY = true
+
     /** Slice output on the encoder (smaller access units, less waiting for a full frame). */
     @Volatile var lowLatencyEncoder = false
         private set
@@ -25,8 +29,9 @@ object Phase12Tuning {
     @Volatile var inputTriggeredFrame = false
         private set
 
-    /** TCP_NODELAY on the phone's TLS socket (the PC already sets it). */
-    @Volatile var tcpNoDelay = false
+    /** TCP_NODELAY on the phone's TLS socket (the PC already sets it). B-152: ON by default;
+     *  profile 0 still turns it off for an A/B run. */
+    @Volatile var tcpNoDelay = DEFAULT_TCP_NO_DELAY
         private set
 
     /** Rows per QTI slice; 0 leaves the vendor key out. */

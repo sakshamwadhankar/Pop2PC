@@ -70,4 +70,10 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.configure(" 3 "))
         assertEquals(3, Phase12Tuning.profile)
     }
+
+    /** B-152: TCP_NODELAY ships ON; profile 0 (reset) is the only thing that turns it off. */
+    @Test
+    fun tcp_no_delay_defaults_on_b152() {
+        assertTrue(Phase12Tuning.DEFAULT_TCP_NO_DELAY)
+    }
 }

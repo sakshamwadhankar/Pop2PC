@@ -750,9 +750,9 @@ class Phase4LinkService : Service() {
 
     private fun sessionThread(sock: SSLSocket) {
         sock.startHandshake()
-        if (Phase12Tuning.tcpNoDelay) {
-            try { sock.tcpNoDelay = true } catch (t: Throwable) { say("TUNING nodelay failed ${t.message}") }
-        }
+        // B-152: TCP_NODELAY is on by default (Nagle's delayed-ACK stall was part of the
+        // 80-125 ms typing path); Phase12Tuning.tcpNoDelay can still switch it off.
+        try { sock.tcpNoDelay = Phase12Tuning.tcpNoDelay } catch (t: Throwable) { say("TUNING nodelay failed ${t.message}") }
         sock.soTimeout = Phase4Protocol.DEAD_TIMEOUT_MS.toInt() // link-dead timeout
         val session = sock.session
         val client = session.peerCertificates.filterIsInstance<X509Certificate>().firstOrNull()
