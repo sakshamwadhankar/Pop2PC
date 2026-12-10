@@ -1029,7 +1029,9 @@ fn pipeline_loop(
         if no_vsync { "vsync=off tearing=allowed (B2)" } else { "vsync=on" }
     );
     let (present_sync, present_flags) = present_args(no_vsync);
-    let dec = create_decoder(&device, force_soft)?;
+    let (cw, ch) = shared.client();
+    let (dw, dh) = phase5::desktop_for_client(cw, ch);
+    let dec = create_decoder(&device, force_soft, dw, dh)?;
     shared.d3d11.store(u32::from(dec.d3d11), Ordering::SeqCst);
     println!(
         "[{TAG}] DECODE hardware={} path={}",
@@ -2412,7 +2414,7 @@ fn create_swap_chain(
     }
 }
 
-fn create_decoder(device: &ID3D11Device, force_soft: bool) -> Result<Decoder, String> {
+fn create_decoder(device: &ID3D11Device, force_soft: bool, stream_w: i32, stream_h: i32) -> Result<Decoder, String> {
     unsafe {
         let mft: IMFTransform = CoCreateInstance(&CLSID_CMSH264_DECODER_MFT, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| format!("CoCreateInstance(MS H.264 decoder MFT): {e}"))?;
@@ -2471,7 +2473,7 @@ fn create_decoder(device: &ID3D11Device, force_soft: bool) -> Result<Decoder, St
 
         // This MFT refuses to enumerate output types until the input type is set
         // (MF_E_TRANSFORM_TYPE_NOT_SET), so: input -> output -> streaming.
-        set_input_type(&mft)?;
+        set_input_type(&mft, stream_w, stream_h)?;
         let (ow, oh) = choose_and_set_output(&mft)?;
         let info = mft
             .GetOutputStreamInfo(0)
@@ -2500,9 +2502,27 @@ fn create_decoder(device: &ID3D11Device, force_soft: bool) -> Result<Decoder, St
     }
 }
 
+/// B-156: the decoder input hint must describe the stream the phone actually sends, not a
+/// fixed 30 fps 1920x1080. The phone encodes at 60 fps (Phase5Encoder.FPS, always-on 60 fps
+/// pacing), so the input rate is 60/1 and every fed sample carries the matching duration.
+/// Pure so the numbers are testable without Media Foundation.
+fn input_frame_rate() -> (u64, u64) {
+    (60, 1)
+}
+
+/// B-156: one frame's duration in 100 ns units at `fps_num/fps_den` (0 guards divide-by-zero).
+fn sample_duration_100ns(fps_num: u64, fps_den: u64) -> i64 {
+    if fps_num == 0 {
+        return 0;
+    }
+    (10_000_000u64 * fps_den / fps_num) as i64
+}
+
 /// The H.264 input type. `MF_MT_FRAME_SIZE` is set up front because the decoder needs a size
-/// before it will offer an output type.
-fn set_input_type(mft: &IMFTransform) -> Result<(), String> {
+/// before it will offer an output type. B-156: the size is the desktop the PC chose for this
+/// client and sent to the phone before video-on (D8, `desktop_for_client`) - the real stream
+/// size - and the rate is the phone's 60 fps plan, not a fixed 30/1.
+fn set_input_type(mft: &IMFTransform, stream_w: i32, stream_h: i32) -> Result<(), String> {
     unsafe {
         let mt: IMFMediaType = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
         mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| format!("{e}"))?;
@@ -2510,10 +2530,11 @@ fn set_input_type(mft: &IMFTransform) -> Result<(), String> {
         mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).ok();
         mt.SetUINT64(
             &MF_MT_FRAME_SIZE,
-            ((phase5::DESKTOP_W as u64) << 32) | phase5::DESKTOP_H as u64,
+            ((stream_w.max(2) as u64) << 32) | stream_h.max(2) as u64,
         )
         .ok();
-        mt.SetUINT64(&MF_MT_FRAME_RATE, (30u64 << 32) | 1).ok();
+        let (num, den) = input_frame_rate();
+        mt.SetUINT64(&MF_MT_FRAME_RATE, (num << 32) | den).ok();
         mft.SetInputType(0, &mt, 0)
             .map_err(|e| format!("SetInputType(H264): {e}"))
     }
@@ -2620,7 +2641,9 @@ fn feed(dec: &mut Decoder, vf: &VideoFrame) -> Result<(), FeedErr> {
             .AddBuffer(&buffer)
             .map_err(|e| FeedErr::Fatal(format!("AddBuffer: {e}")))?;
         let _ = sample.SetSampleTime(vf.pts_us);
-        let _ = sample.SetSampleDuration(333_333);
+        // B-156: the sample duration matches the stream's frame rate, not a fixed 30 fps.
+        let (num, den) = input_frame_rate();
+        let _ = sample.SetSampleDuration(sample_duration_100ns(num, den));
         match dec.mft.ProcessInput(0, &sample, 0) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == MF_E_NOTACCEPTING => Err(FeedErr::NotAccepting),
@@ -3024,6 +3047,15 @@ mod tests {
         assert_eq!(present_args(true), (0, 512));
         assert_eq!(swap_chain_flags(false), 0);
         assert_eq!(swap_chain_flags(true), 2048);
+    }
+
+    /// B-156: the decoder input timing describes the 60 fps stream, not a fixed 30 fps.
+    #[test]
+    fn decoder_input_timing_matches_the_stream_b156() {
+        assert_eq!(input_frame_rate(), (60, 1));
+        assert_eq!(sample_duration_100ns(60, 1), 166_666);
+        assert_eq!(sample_duration_100ns(30, 1), 333_333);
+        assert_eq!(sample_duration_100ns(0, 1), 0);
     }
 
     // ---------------------------------------------------------- type-test percentiles
