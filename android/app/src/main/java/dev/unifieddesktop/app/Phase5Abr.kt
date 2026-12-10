@@ -19,6 +19,14 @@ package dev.unifieddesktop.app
  */
 object Phase5Abr {
     const val MIN_BITRATE = 4_000_000
+
+    /**
+     * B-157: received bytes per stats sample above this floor mean the stream is really
+     * moving (video, scrolling, large redraws); a still desktop's 1 fps keep-alive frames
+     * plus key flashes stay far below it, so a low reported fps there is NOT network
+     * pressure. 50 KB/s is about 400 kbit/s.
+     */
+    const val RX_FLOOR_BYTES = 50_000L
     const val MIN_INTERVAL_MS = 2_000L
     const val HEALTHY_STREAK_FOR_UP = 3
 
@@ -70,7 +78,12 @@ object Phase5Abr {
         // Long.MIN_VALUE = "never changed yet"; guard the subtraction against overflow.
         val cooled = state.lastChangeMs == Long.MIN_VALUE ||
             nowMs - state.lastChangeMs >= MIN_INTERVAL_MS
-        val pressure = stats.dropped > 0 || (targetFps > 0 && stats.fps > 0 && stats.fps < targetFps * 0.9)
+        // B-157: a still desktop also reports a low fps (only the 1 fps keep-alive frame and
+        // the key flashes move), so a low fps alone is NOT network pressure. Low fps counts
+        // as pressure only when the PC reported dropped frames, or when the stream is really
+        // moving (received bytes above RX_FLOOR_BYTES).
+        val lowFps = targetFps > 0 && stats.fps > 0 && stats.fps < targetFps * 0.9
+        val pressure = stats.dropped > 0 || (lowFps && stats.rxBytes > RX_FLOOR_BYTES)
         val healthy = stats.dropped == 0 && targetFps > 0 && stats.fps >= targetFps * 0.95
         var s = state.copy(
             pressureStreak = if (pressure) state.pressureStreak + 1 else 0,

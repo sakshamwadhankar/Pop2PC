@@ -34,18 +34,43 @@ class Phase5AbrTest {
         assertEquals(9_600_000, s.bitrate)
     }
 
+    /** B-157: slow fps with the stream really moving is pressure; the bytes prove motion. */
     @Test
     fun slow_fps_is_pressure_after_the_cooldown() {
         val start = Phase5Abr.State(12_000_000, lastChangeMs = 0)
         // inside the 2 s cooldown: no change even under pressure
-        val (s1, d1) = Phase5Abr.step(start, 1_000L, vq(fps = 30.0), 12_000_000, 60.0)
+        val (s1, d1) = Phase5Abr.step(start, 1_000L, vq(fps = 30.0, rx = 2_000_000), 12_000_000, 60.0)
         assertTrue(d1 is Phase5Abr.Decision.None)
         assertEquals(1, s1.pressureStreak)
         // past the cooldown: one -20% step
-        val (s2, d2) = Phase5Abr.step(s1, 5_000L, vq(fps = 30.0), 12_000_000, 60.0)
+        val (s2, d2) = Phase5Abr.step(s1, 5_000L, vq(fps = 30.0, rx = 2_000_000), 12_000_000, 60.0)
         assertTrue(d2 is Phase5Abr.Decision.Set)
         assertEquals(9_600_000, (d2 as Phase5Abr.Decision.Set).bitrate)
         assertEquals(5_000L, s2.lastChangeMs)
+    }
+
+    /** B-157: a still desktop reports a low fps with almost no bytes - that is not pressure. */
+    @Test
+    fun a_still_desktop_is_not_pressure_b157() {
+        val start = Phase5Abr.State(12_000_000, lastChangeMs = Long.MIN_VALUE)
+        val (s, d) = Phase5Abr.step(
+            start, 10_000L, vq(fps = 1.0, dropped = 0, rx = 2_000), 12_000_000, 60.0,
+        )
+        assertTrue("no bitrate change on a still desktop", d is Phase5Abr.Decision.None)
+        assertEquals(0, s.pressureStreak)
+        assertEquals(12_000_000, s.bitrate)
+    }
+
+    /** B-157: a real drop is pressure even when almost nothing was received. */
+    @Test
+    fun a_real_drop_is_pressure_even_on_a_quiet_link_b157() {
+        val (s, d) = Phase5Abr.step(
+            Phase5Abr.State(12_000_000), 0L, vq(fps = 60.0, dropped = 3, rx = 500), 12_000_000, 60.0,
+        )
+        assertTrue(d is Phase5Abr.Decision.Set)
+        assertEquals(9_600_000, (d as Phase5Abr.Decision.Set).bitrate)
+        assertTrue("the decoder must resync after a stall", d.keyframe)
+        assertEquals(9_600_000, s.bitrate)
     }
 
     @Test
