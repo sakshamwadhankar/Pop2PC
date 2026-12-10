@@ -23,6 +23,51 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
+ * B-161: the fixed order in which optional keys are dropped when a codec rejects a configure.
+ * One rejected key used to drop ALL optional keys - including KEY_LOW_LATENCY and
+ * KEY_PRIORITY - which cost latency on every phone with one picky vendor key. The least
+ * latency-critical keys drop first; KEY_LOW_LATENCY and KEY_PRIORITY drop last.
+ */
+internal val optionalKeyDropOrder = listOf(
+    MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES,
+    "vendor.qti-ext-enc-low-latency.enable",
+    MediaFormat.KEY_MAX_B_FRAMES,
+    MediaFormat.KEY_PROFILE,
+    MediaFormat.KEY_BITRATE_MODE,
+    MediaFormat.KEY_PRIORITY,
+    MediaFormat.KEY_LOW_LATENCY,
+)
+
+/**
+ * B-161 (pure, JVM-tested): walk [keys] through [configure]; when configure throws
+ * IllegalArgumentException, drop the next key - keys outside [optionalKeyDropOrder] first (in
+ * map order), then the order itself - and retry until configure accepts or nothing is left
+ * (the last error then propagates). Returns the key set finally applied and what was dropped,
+ * in drop order.
+ */
+internal fun negotiateOptionalKeys(
+    keys: Map<String, Int>,
+    configure: (Map<String, Int>) -> Unit,
+): Pair<Map<String, Int>, List<String>> {
+    var current = LinkedHashMap(keys)
+    val dropped = ArrayList<String>()
+    while (true) {
+        try {
+            configure(current)
+            return current to dropped
+        } catch (e: IllegalArgumentException) {
+            val drop = current.keys.firstOrNull { it !in optionalKeyDropOrder }
+                ?: optionalKeyDropOrder.firstOrNull { it in current }
+                ?: throw e
+            dropped.add(drop)
+            val next = LinkedHashMap(current)
+            next.remove(drop)
+            current = next
+        }
+    }
+}
+
+/**
  * The Phase-5 compositor + hardware encoder (ARCHITECTURE H3, ALGORITHMS 1-2).
  *
  * The desktop's VirtualDisplay renders into `surfaceTexture`; a GL thread (EGL14 + GLES2,
@@ -227,37 +272,27 @@ class Phase5Encoder(
 
     fun prepare(timeoutMs: Long = 4000): Boolean {
         try {
-            // 0 = all keys, 1 = p12 extras dropped, 2 = all optional keys dropped.
-            var dropLevel = 0
-            while (true) {
-                val fmt = baseFormat()
-                if (dropLevel < 2) {
-                    for ((k, v) in optionalKeysFor(includeIntraRefresh = true)) {
-                        setIntIfSupported(fmt, k, v)
-                    }
-                }
-                if (dropLevel == 0 && Phase12Tuning.lowLatencyEncoder) {
-                    for ((k, v) in p12Keys()) setIntIfSupported(fmt, k, v)
-                }
+            // B-161: on a rejected configure, drop ONE optional key at a time in the fixed
+            // order (KEY_LOW_LATENCY and KEY_PRIORITY last) instead of dropping all of them,
+            // and log the set that was finally applied.
+            val initial = LinkedHashMap<String, Int>(optionalKeysFor(includeIntraRefresh = true))
+            if (Phase12Tuning.lowLatencyEncoder) initial.putAll(p12Keys())
+            var configured: MediaCodec? = null
+            val (applied, droppedKeys) = negotiateOptionalKeys(initial) { keys ->
                 val c = MediaCodec.createEncoderByType(MIME)
+                val fmt = baseFormat()
+                for ((k, v) in keys) setIntIfSupported(fmt, k, v)
                 try {
                     c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    codec = c
-                    codecName = c.name
-                    Log.i(TAG, "encoder configured optionalKeys=${if (dropLevel == 2) "DROPPED" else if (dropLevel == 1) "p12-dropped" else "applied"}")
-                    break
                 } catch (e: IllegalArgumentException) {
                     try { c.release() } catch (_: Throwable) {}
-                    if (dropLevel == 2) throw e
-                    if (dropLevel == 0 && Phase12Tuning.lowLatencyEncoder) {
-                        dropLevel = 1
-                        Log.w(TAG, "encoder rejected the p12 keys, retrying with the base low-latency set: $e")
-                    } else {
-                        dropLevel = 2
-                        Log.w(TAG, "encoder rejected the optional keys, retrying without them: $e")
-                    }
+                    throw e
                 }
+                configured = c
+                codecName = c.name
             }
+            codec = configured!!
+            Log.i(TAG, "encoder configured optionalKeys=applied ${applied.keys.joinToString(",")} dropped=$droppedKeys")
             val c = codec!!
             if (android.os.Build.VERSION.SDK_INT >= 31) try {
                 // Diagnostics: which vendor knobs could lower the encoder's own latency
