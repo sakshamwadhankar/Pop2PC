@@ -119,6 +119,8 @@ static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 struct Shared {
     hwnd: AtomicU64,
     events: Mutex<Vec<InputEvent>>,
+    /// B-176 Part 3: wakes the fast-input thread the moment an event is queued.
+    input_cond: std::sync::Condvar,
     pointer: Mutex<(i32, i32)>,
     running: AtomicBool,
     fullscreen: AtomicBool,
@@ -163,6 +165,7 @@ impl Shared {
         let me = Arc::new(Shared {
             hwnd: AtomicU64::new(0),
             events: Mutex::new(Vec::new()),
+            input_cond: std::sync::Condvar::new(),
             pointer: Mutex::new((960, 540)),
             running: AtomicBool::new(true),
             fullscreen: AtomicBool::new(true),
@@ -200,6 +203,7 @@ impl Shared {
                 v.push(e);
             }
         }
+        self.input_cond.notify_one();
     }
 
     /// Pointer moves coalesce - only the newest position matters; keys/buttons never drop.
@@ -265,6 +269,9 @@ pub struct ViewOptions {
     pub policies: bool,
     /// Phase 12 B2: present without vsync (tearing allowed). Off by default.
     pub no_vsync: bool,
+    /// B-176 Part 3: a dedicated thread writes input the moment it is queued. The TLS
+    /// stream is behind one mutex, so two threads never write it at the same time.
+    pub fast_input: bool,
     /// `--type-test <N>`: after video is up, type N keys 400 ms apart, print one LATSUMMARY
     /// line and exit through the normal path. 0 = off (the normal view).
     pub type_test: u32,
@@ -358,14 +365,27 @@ pub fn run(
     let sh = shared.clone();
     let (soft, secs, freeze) = (opts.soft, opts.seconds, opts.freeze_video_after);
     let no_vsync = opts.no_vsync;
+    let opts_fast_input = opts.fast_input;
     let reconnect_addr = addr.to_string();
     let reconnect_identity = identity.clone();
     let pipeline = std::thread::Builder::new()
         .name("p5-pipeline".into())
         .spawn(move || {
-            let mut current = session;
+            let mut tls: Option<crate::session::TlsStream> = Some(session.tls);
+            let fast = opts_fast_input;
             let r = loop {
-                let result = pipeline_loop(&mut current, &sh, soft, secs, freeze, no_vsync);
+                let stream = match tls.take() {
+                    Some(s) => s,
+                    None => break Err("no TLS stream for the next pipeline turn".to_string()),
+                };
+                let shared_tls = std::sync::Arc::new(std::sync::Mutex::new(stream));
+                let result = pipeline_loop(&shared_tls, fast, &sh, soft, secs, freeze, no_vsync);
+                tls = std::sync::Arc::into_inner(shared_tls).map(|m| {
+                    m.into_inner().unwrap_or_else(|p| p.into_inner())
+                });
+                if tls.is_none() {
+                    break Err("TLS stream still shared after the pipeline ended".to_string());
+                }
                 if !sh.running.load(Ordering::SeqCst) || secs > 0 {
                     break result;
                 }
@@ -410,7 +430,7 @@ pub fn run(
                     }
                 };
                 match next_session {
-                    Ok(next) => current = next,
+                    Ok(next) => tls = Some(next.tls),
                     Err(e) => break Err(e),
                 }
             };
@@ -993,22 +1013,33 @@ impl Drop for ReadWatchdog {
     }
 }
 
+/// B-176 Part 3: the one lock every TLS write and read passes through. `fast-input` adds a
+/// second thread, and this mutex is what keeps two writers off the stream at once.
+fn lock_tls<'a>(
+    tls: &'a std::sync::Mutex<crate::session::TlsStream>,
+) -> Result<std::sync::MutexGuard<'a, crate::session::TlsStream>, String> {
+    tls.lock().map_err(|_| "tls lock poisoned".to_string())
+}
+
 fn pipeline_loop(
-    session: &mut crate::session::Session,
+    tls: &std::sync::Arc<std::sync::Mutex<crate::session::TlsStream>>,
+    fast_input: bool,
     shared: &Arc<Shared>,
     force_soft: bool,
     seconds: u64,
     freeze_video_after: u64,
     no_vsync: bool,
 ) -> Result<(), String> {
-    let read_socket = session
-        .tls
-        .sock
-        .try_clone()
-        .map_err(|e| format!("clone read-watchdog socket: {e}"))?;
+    let read_socket = {
+        let g = lock_tls(tls)?;
+        g.sock
+            .try_clone()
+            .map_err(|e| format!("clone read-watchdog socket: {e}"))?
+    };
     // B-098: keep a second clone reachable from the exit path (see the join below).
     if let Ok(mut w) = shared.wake_socket.lock() {
-        *w = session.tls.sock.try_clone().ok();
+        let g = lock_tls(tls)?;
+        *w = g.sock.try_clone().ok();
     }
     let read_watchdog = ReadWatchdog::start(read_socket, shared);
     let read_watchdog_started = Instant::now();
@@ -1061,6 +1092,55 @@ fn pipeline_loop(
         first_frame_logged: false,
     };
 
+    // B-176 Part 3: a dedicated sender. It writes only under the TLS mutex; the pipeline
+    // reads and writes control messages through the same lock, so one stream never has two
+    // writers at once. Event order is kept: in fast mode the pipeline stops draining input.
+    let mut fast_thread: Option<std::thread::JoinHandle<()>> = None;
+    let mut fast_stop: Option<Arc<std::sync::atomic::AtomicBool>> = None;
+    if fast_input {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        fast_stop = Some(stop.clone());
+        let sh = shared.clone();
+        let t = tls.clone();
+        fast_thread = std::thread::Builder::new()
+            .name("p5-fast-input".into())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) && sh.running.load(Ordering::SeqCst) {
+                    let events = {
+                        let mut g = match sh.events.lock() {
+                            Ok(g) => g,
+                            Err(_) => break,
+                        };
+                        if g.is_empty() {
+                            let _ = sh.input_cond.wait_timeout(g, Duration::from_millis(100));
+                            continue;
+                        }
+                        std::mem::take(&mut *g)
+                    };
+                    let payload = phase5::pack_input_events(&events);
+                    let mut g = match t.lock() {
+                        Ok(g) => g,
+                        Err(_) => break,
+                    };
+                    let mut w = PriorityWriter::new(&mut *g);
+                    let r: Result<(), String> = match Message::new(CH_INPUT, payload) {
+                        Ok(m) => match w.push(m) {
+                            Ok(()) => w.emit_all().map(|_| ()).map_err(|e| e.to_string()),
+                            Err(e) => Err(e.to_string()),
+                        },
+                        Err(e) => Err(e.to_string()),
+                    };
+                    drop(g);
+                    if r.is_err() {
+                        sh.running.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            })
+            .ok();
+        println!("[{TAG}] fast-input on: dedicated sender thread");
+    }
+
     let start = Instant::now();
     let mut read_buf = vec![0u8; 65536];
     let mut decoder = crate::protocol::FrameDecoder::new();
@@ -1097,13 +1177,17 @@ fn pipeline_loop(
             break;
         }
         // ---- outgoing: input, control, clock, keep-alive (all through the priority writer)
-        flush_input(&mut session.tls, shared)?;
-        flush_clip(&mut session.tls, shared)?;
-        service_files(&mut session.tls, shared, &mut file_out, &mut next_file_id)?;
+        if !fast_input {
+            let mut g = lock_tls(tls)?;
+            flush_input(&mut *g, shared)?;
+            flush_clip(&mut *g, shared)?;
+            service_files(&mut *g, shared, &mut file_out, &mut next_file_id)?;
+            media.drain_cam(&mut *g)?;
+        }
         media.pump_audio()?;
-        media.drain_cam(&mut session.tls)?;
         if shared.release_all.swap(0, Ordering::SeqCst) == 1 {
-            let mut w = PriorityWriter::new(&mut session.tls);
+            let mut g = lock_tls(tls)?;
+            let mut w = PriorityWriter::new(&mut *g);
             let _ = w.push(Message::new(CH_CONTROL, phase5::CTRL_RELEASE_ALL.as_bytes().to_vec())?);
             let _ = w.emit_all();
             println!("[{TAG}] -> phone release-all");
@@ -1111,12 +1195,14 @@ fn pipeline_loop(
         if shared.need_keyframe.swap(0, Ordering::SeqCst) > 0
             && last_need.elapsed() > Duration::from_millis(300)
         {
-            let mut w = PriorityWriter::new(&mut session.tls);
+            let mut g = lock_tls(tls)?;
+            let mut w = PriorityWriter::new(&mut *g);
             let _ = w.push(Message::new(
                 CH_CONTROL,
                 phase5::CTRL_NEED_KEYFRAME.as_bytes().to_vec(),
             )?);
             let _ = w.emit_all();
+            drop(g);
             last_need = Instant::now();
             p.awaiting_keyframe = true;
             println!("[{TAG}] -> phone need-keyframe");
@@ -1124,7 +1210,8 @@ fn pipeline_loop(
         // B-047: video starts because the receiver asks for it, never because a session
         // exists. `pair` and `bench` do not run this loop at all.
         if video_on.due(started_at.elapsed().as_millis() as u64, p.frames_in > 0) {
-            let mut w = PriorityWriter::new(&mut session.tls);
+            let mut g = lock_tls(tls)?;
+            let mut w = PriorityWriter::new(&mut *g);
             if !display_sent {
                 let (dw, dh) = shared.desktop();
                 let (cw, ch) = shared.client();
@@ -1158,14 +1245,17 @@ fn pipeline_loop(
             last_vq_presented = presented;
             last_vq_dropped = dropped;
             last_vq_bytes = bin;
-            let mut w = PriorityWriter::new(&mut session.tls);
+            let mut g = lock_tls(tls)?;
+            let mut w = PriorityWriter::new(&mut *g);
             let _ = w.push(Message::new(CH_CONTROL, format!("csq {t}").into_bytes())?);
             let _ = w.push(Message::new(CH_CONTROL, vq.into_bytes())?);
             let _ = w.emit_all();
+            drop(g);
             last_csq = Instant::now();
         }
         if last_rx.elapsed() >= crate::session::KEEPALIVE_INTERVAL {
-            let mut w = PriorityWriter::new(&mut session.tls);
+            let mut g = lock_tls(tls)?;
+            let mut w = PriorityWriter::new(&mut *g);
             let _ = w.push(Message::new(CH_CONTROL, Vec::new())?);
             let _ = w.emit_all();
         }
@@ -1191,13 +1281,20 @@ fn pipeline_loop(
             if !shared.running.load(Ordering::SeqCst) {
                 break 'pipeline;
             }
-            flush_input(&mut session.tls, shared)?;
-            flush_clip(&mut session.tls, shared)?;
-            service_files(&mut session.tls, shared, &mut file_out, &mut next_file_id)?;
+            if !fast_input {
+                let mut g = lock_tls(tls)?;
+                flush_input(&mut *g, shared)?;
+                flush_clip(&mut *g, shared)?;
+                service_files(&mut *g, shared, &mut file_out, &mut next_file_id)?;
+                media.drain_cam(&mut *g)?;
+            }
             media.pump_audio()?;
-            media.drain_cam(&mut session.tls)?;
             let Some(m) = pending.pop_front() else {
-                match std::io::Read::read(&mut session.tls, &mut read_buf) {
+                let read_result = {
+                    let mut g = lock_tls(tls)?;
+                    std::io::Read::read(&mut *g, &mut read_buf)
+                };
+                match read_result {
                     Ok(0) => {
                         println!("[{TAG}] phone closed the link");
                         return Ok(());
@@ -1228,10 +1325,12 @@ fn pipeline_loop(
                             last_vq_presented = presented;
                             last_vq_dropped = dropped;
                             last_vq_bytes = bin;
-                            let mut w = PriorityWriter::new(&mut session.tls);
+                            let mut g = lock_tls(tls)?;
+                            let mut w = PriorityWriter::new(&mut *g);
                             let _ = w.push(Message::new(CH_CONTROL, format!("csq {t}").into_bytes())?);
                             let _ = w.push(Message::new(CH_CONTROL, vq.into_bytes())?);
                             let _ = w.emit_all();
+                            drop(g);
                             last_csq = Instant::now();
                         }
                         continue;
@@ -1272,7 +1371,8 @@ fn pipeline_loop(
                             _ if whole.starts_with(b"lat ") => p.handle_lat(&whole, &clock),
                             _ if whole.starts_with(b"ping ") => {
                                 if let Some(out) = phase5::pong_for(&whole) {
-                                    let mut w = PriorityWriter::new(&mut session.tls);
+                                    let mut g = lock_tls(tls)?;
+                                    let mut w = PriorityWriter::new(&mut *g);
                                     let _ = w.push(Message::new(CH_CONTROL, out)?);
                                     let _ = w.emit_all();
                                 }
@@ -1326,9 +1426,16 @@ fn pipeline_loop(
 
     // Every exit path releases whatever the phone still holds.
     {
-        let mut w = PriorityWriter::new(&mut session.tls);
+        let mut g = lock_tls(tls)?;
+        let mut w = PriorityWriter::new(&mut *g);
         let _ = w.push(Message::new(CH_CONTROL, phase5::CTRL_RELEASE_ALL.as_bytes().to_vec())?);
         let _ = w.emit_all();
+    }
+    if let Some(stop) = fast_stop.as_ref() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    if let Some(t) = fast_thread {
+        let _ = t.join();
     }
     println!("[{TAG}] pipeline stopping (release-all sent)");
     // Phase 11: the webcam light must go off and the microphone must be released on every

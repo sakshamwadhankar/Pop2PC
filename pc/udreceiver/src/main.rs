@@ -236,6 +236,7 @@ fn print_usage() {
          \x20        [--lock-max-seconds <s>] [--freeze-video-after <s>] [--policies]   \
          full-screen desktop\n  \
          \x20        [--type-test <n>] type n keys 400 ms apart, print LATSUMMARY, exit\n  \
+         \x20        [--fast-input] send input from its own thread (B-176)\n  \
          \x20        (Exit button on the locked desktop; Esc closes desktop menus, F11 windowed)\n  \
          udreceiver lock-status                          input desktop, lock state, journal, hook counters\n  \
          udreceiver lock-exit                            signal a running lock to exit (named event)\n  \
@@ -435,6 +436,9 @@ fn cmd_view(rest: &[String]) -> ExitCode {
     let soft = rest.iter().any(|a| a == "--soft");
     // B2: presentation variant for the typing-latency A/B runs. Default keeps vsync.
     let no_vsync = rest.iter().any(|a| a == "--no-vsync");
+    // B-176 Part 3: send key/click events from a dedicated thread instead of waiting for
+    // the pipeline's next turn. Default OFF.
+    let fast_input = rest.iter().any(|a| a == "--fast-input");
     let x: i32 = flag(rest, "--x", "0").parse().unwrap_or(0);
     let y: i32 = flag(rest, "--y", "0").parse().unwrap_or(0);
     let w: i32 = flag(rest, "--w", "0").parse().unwrap_or(0);
@@ -468,6 +472,7 @@ fn cmd_view(rest: &[String]) -> ExitCode {
         freeze_video_after,
         policies,
         no_vsync,
+        fast_input,
         type_test,
     };
     match view::run(&addr, &opts, &id, &store) {
