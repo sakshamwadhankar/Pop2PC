@@ -59,6 +59,24 @@ split rides the `lat` control line as two extra fields (availUs, ptsUs) taken fr
 System.nanoTime(); a PC that predates them still parses the six-field line. Both ends were
 changed in one commit.
 
+B-173 C1 tried 2026-12-11, phone, interleaved A/B A B A B A B (50 keys per run): a second draw
+1 ms after the urgent frame (flag `flushframe`). A p50 median 95.7 ms, B p50 median 93.8 ms
+(-1.9 ms, under the 3 ms bar) and gl>encoded A 34.9 vs B 34.0 ms, so it was removed; the flag
+is not in the code.
+
+B-173 C2 kept 2026-12-11, phone, interleaved A/B: `KEY_OPERATING_RATE = Short.MAX_VALUE`
+(`oprate`). A p50 97.3 / 99.3 / 101.2 (median 99.3), B 86.9 / 86.6 / 89.0 (median 86.9),
+-12.4 ms; gl>encoded 36.6 -> 26.3 ms. ON by default since commit `bcd559b`, `p12:oprate:0`
+restores the old behaviour for a BEFORE run.
+
+B-173 C3 and C4 skipped: avail>gl is only 0.3 ms, so neither the pacing path nor rendering
+straight into the codec's input surface can win anything (removing the GL hop removes a stage
+that costs 0.3 ms). Next target inside this row: `drawn>avail` ~21 ms, which is VirtualDisplay
+composition - no public API shortens it; only a different capture path does.
+
+Three confirmation runs after C2 shipped ON (phone, USB tethering, 50 keys, 3 min cooldown):
+p50 80.3, 82.5 and 82.5 ms; gl>encoded 23.8, 25.6 and 25.5 ms (medians 82.5 and 25.5).
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -85,4 +103,4 @@ changed in one commit.
 | B-166 | If both the receiver and its lock-guard are killed, the PC stays on the lock desktop until the next `view` or `lock-recover`. | `pc/udreceiver/src/lock.rs` (`start_guard`, `cmd_guard`, journal recovery) | code-only | major |
 | B-167 | Release builds run debug work: `probeGuestSignatures` runs on every moved guest activity and the engine logs `B1_SERVICE_*` lines on every service call. | `GuestPresentationHost.java` `moveAfterResume`, `B1_SERVICE` patches in `android/engine/fetch-source.sh` | code-only | minor |
 | B-169 | `android/gradlew` is a custom bash script with no `gradlew.bat` and no Gradle wrapper jar, so Windows builds need Git Bash or WSL. | `android/gradlew` | code-only | minor |
-| B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms, so the encoder output path and the composer hand-off are where the 40 ms target is lost. | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | major |
+| B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms. Fixed in part by `oprate` (p50 99.3 -> 86.9 ms); the remaining target is drawn>avail ~21 ms (VirtualDisplay composition, no public API shortens it). | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | minor |
