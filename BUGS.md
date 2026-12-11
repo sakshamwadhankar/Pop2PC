@@ -61,7 +61,7 @@ changed in one commit.
 
 B-173 C1 tried 2026-12-11, phone, interleaved A/B A B A B A B (50 keys per run): a second draw
 1 ms after the urgent frame (flag `flushframe`). A p50 median 96.6 ms, B p50 median 94.9 ms
-(-1.7 ms, under the 3 ms bar) and gl>encoded A 36.6 vs B 34.9 ms, so it was removed; the flag
+(-1.7 ms, under the 3 ms bar) and gl>encoded A 34.9 vs B 34.6 ms, so it was removed; the flag
 is not in the code.
 
 B-173 C2 kept 2026-12-11, phone, interleaved A/B: `KEY_OPERATING_RATE = Short.MAX_VALUE`
