@@ -97,6 +97,7 @@ class Phase5Session(
         @Volatile var prodUs = 0L
         @Volatile var imgUs = 0L
         @Volatile var compUs = 0L
+        @Volatile var syncUs = 0L
         @Volatile var done = false
     }
     private val q2 = AtomicReference<Q2?>(null)
@@ -176,8 +177,11 @@ class Phase5Session(
         say("P5 quality=${plan.label} ${plan.bitrate / 1_000_000}Mbps ${fps}fps " +
             "vdhz=${Phase12Tuning.vdhz90Hz} (desktop ${wantedW}x$wantedH)")
         val direct = BuildConfig.DEBUG && Phase12Tuning.directdraw
+        // B-176 Part 2: the size test encodes 1600x900 while the desktop stays 1728x1080.
+        val encW = if (direct && Phase12Tuning.smallEncode) 1600 else wantedW
+        val encH = if (direct && Phase12Tuning.smallEncode) 900 else wantedH
         val enc = Phase5Encoder(
-            wantedW, wantedH, encoderListener(),
+            encW, encH, encoderListener(),
             bitrate = plan.bitrate,
             fps = fps,
             directMode = direct,
@@ -200,19 +204,22 @@ class Phase5Session(
                 return false
             }
             val renderer = DirectProbeRenderer(
-                surf, wantedW, wantedH,
+                surf, encW, encH,
                 onKeyDraw = { tUs ->
                     val p = probe.get()
                     if (p != null && p.tDrawUs == 0L) p.tDrawUs = tUs
                 },
-                onFrameDrawn = { usedNew, tUs, arrivalUs ->
+                onFrameDrawn = { usedNew, tUs, arrivalUs, syncDoneUs ->
                     if (usedNew) {
                         val q = q2.get()
                         // Only a draw after the key, from an image that arrived after the
                         // producer drew the flash, carries this key's flash.
                         if (q != null && tUs >= q.keyUs && q.prodUs != 0L &&
                             arrivalUs >= q.prodUs && q.compUs == 0L
-                        ) q.compUs = tUs
+                        ) {
+                            q.compUs = tUs
+                            q.syncUs = syncDoneUs
+                        }
                     }
                 },
             )
@@ -639,9 +646,10 @@ class Phase5Session(
         if (q.done || q.compUs == 0L || ptsUs < q.compUs) return
         q.done = true
         say(
-            "P5 Q2 key=${q.keyUs} prod=${q.prodUs} img=${q.imgUs} comp=${q.compUs} enc=$tEncUs " +
+            "P5 Q2 key=${q.keyUs} prod=${q.prodUs} img=${q.imgUs} comp=${q.compUs} sync=${q.syncUs} enc=$tEncUs " +
                 "prod_d=${q.prodUs - q.keyUs} img_d=${q.imgUs - q.prodUs} " +
-                "comp_d=${q.compUs - q.imgUs} enc_d=${tEncUs - q.compUs} total=${tEncUs - q.keyUs}"
+                "comp_d=${q.compUs - q.imgUs} sync_d=${q.syncUs - q.compUs} " +
+                "enc_d=${tEncUs - q.syncUs} total=${tEncUs - q.keyUs}"
         )
     }
 

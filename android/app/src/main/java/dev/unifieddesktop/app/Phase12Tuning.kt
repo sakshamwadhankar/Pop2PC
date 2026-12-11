@@ -100,6 +100,37 @@ object Phase12Tuning {
     @Volatile var composeProbe = false
         private set
 
+    /**
+     * B-176 Part 1: coalesce image-driven compose draws (at most one queued) so a key's
+     * draw does not wait behind a backlog. OFF by default; `p12:composecoalesce:0|1`.
+     */
+    @Volatile var composeCoalesce = false
+        private set
+
+    /**
+     * B-176 Part 1: pace image-driven compose draws at ~30 fps (key draws always go at
+     * once). The continuous animation otherwise keeps the encoder input queue full and the
+     * key's frame waits behind it. OFF by default; `p12:composepace:0|1`.
+     */
+    @Volatile var composePace = false
+        private set
+
+    /** B-176 Part 2: keep KEY_LOW_LATENCY and the QTI low-latency vendor key (default ON). */
+    @Volatile var encLowLatencyKeys = true
+        private set
+
+    /** B-176 Part 2: keep KEY_PRIORITY=0 (default ON). */
+    @Volatile var encPriority = true
+        private set
+
+    /** B-176 Part 2: QTI slice spacing 1 instead of 4 (default OFF). */
+    @Volatile var sliceOne = false
+        private set
+
+    /** B-176 Part 2: encode 1600x900 in direct mode for the size test (default OFF). */
+    @Volatile var smallEncode = false
+        private set
+
     /** Last profile applied, for logs and tests. */
     @Volatile var profile = 0
         private set
@@ -113,6 +144,12 @@ object Phase12Tuning {
         "vdhz" -> { vdhz90Hz = on; true }
         "directdraw" -> { directdraw = on; true }
         "compose" -> { composeProbe = on; true }
+        "composecoalesce" -> { composeCoalesce = on; true }
+        "composepace" -> { composePace = on; true }
+        "lowlat" -> { encLowLatencyKeys = on; true }
+        "prio" -> { encPriority = on; true }
+        "slice1" -> { sliceOne = on; true }
+        "smallenc" -> { smallEncode = on; true }
         else -> false
     }
 
@@ -181,5 +218,6 @@ object Phase12Tuning {
     fun describe(): String =
         "P12TUNING profile=$profile encoder=$lowLatencyEncoder inputFrame=$inputTriggeredFrame " +
             "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")} " +
-            "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw compose=$composeProbe"
+            "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw compose=$composeProbe coalesce=$composeCoalesce pace=$composePace " +
+            "lowlat=$encLowLatencyKeys prio=$encPriority slice1=$sliceOne smallenc=$smallEncode"
 }

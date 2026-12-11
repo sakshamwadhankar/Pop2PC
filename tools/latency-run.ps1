@@ -29,7 +29,9 @@ param(
     [string]$P12 = "",
     # B-175: directdraw has no shell and no flash chip to arm, and the retry loop clears
     # logcat every round. Skip the Test-window/arming step for those runs.
-    [switch]$NoProbe
+    [switch]$NoProbe,
+    # B-176 Part 3: extra receiver arguments, e.g. "--fast-input".
+    [string]$RecvArgs = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -99,8 +101,12 @@ if ($P12 -ne "") {
 }
 
 Write-Host "== udreceiver view --addr $Addr --no-lock --type-test $Keys  -> $log"
+# PowerShell variable names are case-insensitive: the param is $RecvArgs, so this local
+# must not be called $recvArgs or it would overwrite the parameter and duplicate the args.
+$argList = @("view", "--addr", $Addr, "--no-lock", "--type-test", "$Keys")
+if ($RecvArgs -ne "") { $argList += $RecvArgs.Split(" ") }
 $recv = Start-Process -FilePath $exe `
-    -ArgumentList @("view", "--addr", $Addr, "--no-lock", "--type-test", "$Keys") `
+    -ArgumentList $argList `
     -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
 
 # The probe needs the live shell, which only exists once the video session is up, and the

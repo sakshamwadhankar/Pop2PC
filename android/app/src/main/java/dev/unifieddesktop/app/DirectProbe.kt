@@ -34,11 +34,18 @@ class DirectProbeRenderer(
     private val width: Int,
     private val height: Int,
     private val onKeyDraw: (Long) -> Unit,
-    private val onFrameDrawn: (usedNewImage: Boolean, tUs: Long, imageArrivalUs: Long) -> Unit,
+    private val onFrameDrawn: (
+        usedNewImage: Boolean,
+        tUs: Long,
+        imageArrivalUs: Long,
+        syncDoneUs: Long,
+    ) -> Unit,
 ) {
     companion object {
         const val TAG = "Phase5"
         const val KEEPALIVE_MS = 1000L
+        /** B-176: image-driven compose draws at ~30 fps. */
+        const val COMPOSE_PACE_US = 33_000L
     }
 
     private val thread = HandlerThread("p5-direct").also { it.start() }
@@ -61,6 +68,12 @@ class DirectProbeRenderer(
     private var pending: Pair<Bitmap, Image>? = null
     /** When [pending] became available to us (phone µs), for the Q2 sub-stages. */
     private var pendingArrivalUs = 0L
+    /** B-176: one compose draw is already queued. Renderer thread only. */
+    private var composeDrawQueued = false
+    /** B-176: pacing state for image-driven compose draws. Renderer thread only. */
+    private var pacedPending = false
+    private var paceScheduled = false
+    private var lastDrawEndUs = 0L
     /** Image shown in the last frame; closed when a newer one replaces it. */
     private var shown: Pair<Bitmap, Image>? = null
     private val overlayDst = RectF(1000f, 540f, 1800f, 990f)
@@ -109,7 +122,44 @@ class DirectProbeRenderer(
         pending?.second?.let { closeQuietly(it) }
         pending = bitmap to image
         pendingArrivalUs = arrivalUs
-        draw(notifyProbe = false)
+        // B-176: pace the animated compose stream, so the encoder input queue is not
+        // always full and a key's frame does not wait behind several animation frames.
+        if (Phase12Tuning.composePace) {
+            schedulePacedDraw()
+            return@post
+        }
+        // B-176: without coalescing every image queues its own draw, so a key's draw can
+        // wait behind several stale ones.
+        if (Phase12Tuning.composeCoalesce) {
+            if (composeDrawQueued) return@post
+            composeDrawQueued = true
+            handler.post {
+                composeDrawQueued = false
+                draw(notifyProbe = false)
+            }
+        } else {
+            draw(notifyProbe = false)
+        }
+    }
+
+    private fun schedulePacedDraw() {
+        pacedPending = true
+        if (paceScheduled) return
+        val now = System.nanoTime() / 1000
+        val due = lastDrawEndUs + COMPOSE_PACE_US
+        if (now >= due) {
+            pacedPending = false
+            draw(notifyProbe = false)
+            return
+        }
+        paceScheduled = true
+        handler.postDelayed({
+            paceScheduled = false
+            if (pacedPending) {
+                pacedPending = false
+                draw(notifyProbe = false)
+            }
+        }, (due - now) / 1000 + 1)
     }
 
     private fun closeQuietly(image: Image) {
@@ -151,13 +201,15 @@ class DirectProbeRenderer(
             val t = System.nanoTime() / 1000
             if (notifyProbe) onKeyDraw(t)
             req.syncAndDraw()
+            val syncDone = System.nanoTime() / 1000
+            lastDrawEndUs = syncDone
             if (usedNew) {
                 shown?.second?.let { closeQuietly(it) }
                 shown = pending
                 pending = null
                 pendingArrivalUs = 0L
             }
-            onFrameDrawn(usedNew, t, usedArrivalUs)
+            onFrameDrawn(usedNew, t, usedArrivalUs, syncDone)
         } catch (t: Throwable) {
             Log.e(TAG, "direct draw failed", t)
         }

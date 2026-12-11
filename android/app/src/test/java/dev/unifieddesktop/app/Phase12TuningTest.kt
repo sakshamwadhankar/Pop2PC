@@ -112,6 +112,28 @@ class Phase12TuningTest {
         assertFalse(Phase12Tuning.composeProbe)
     }
 
+    /** B-176: the compose-coalesce and encoder A/B switches are named and default-safe. */
+    @Test
+    fun b176_switches_default_and_are_settable() {
+        reset()
+        assertFalse(Phase12Tuning.composeCoalesce)
+        assertTrue(Phase12Tuning.encLowLatencyKeys)
+        assertTrue(Phase12Tuning.encPriority)
+        assertFalse(Phase12Tuning.sliceOne)
+        assertFalse(Phase12Tuning.smallEncode)
+        assertTrue(Phase12Tuning.setFlag("composecoalesce", true))
+        assertTrue(Phase12Tuning.setFlag("lowlat", false))
+        assertTrue(Phase12Tuning.setFlag("prio", false))
+        assertTrue(Phase12Tuning.setFlag("slice1", true))
+        assertTrue(Phase12Tuning.setFlag("smallenc", true))
+        assertTrue(Phase12Tuning.composeCoalesce)
+        assertFalse(Phase12Tuning.encLowLatencyKeys)
+        assertFalse(Phase12Tuning.encPriority)
+        assertTrue(Phase12Tuning.sliceOne)
+        assertTrue(Phase12Tuning.smallEncode)
+        assertTrue(Phase12Tuning.describe().contains("coalesce=true"))
+    }
+
     /** B-173 C5: the vdhz switch ships OFF and is settable by name (`p12:vdhz:0|1`). */
     @Test
     fun b173_vdhz_defaults_off_and_is_settably_named() {

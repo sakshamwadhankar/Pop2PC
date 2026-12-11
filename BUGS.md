@@ -109,6 +109,22 @@ drawing (expected typing p50 ~54 ms, 26 ms better); content that has its own sur
 correctly but pays ~47 ms from image to encoded, so its end-to-end typing is ~75 ms, close to
 today's shell path. GPU load could not be read on this phone (kgsl busy files not readable).
 
+B-175 follow-up probed 2026-12-12, phone (2c0f6edc, USB tethering), all flags debug and OFF.
+Split of the composed `composed>encoded` stage (20-key runs): key->flash drawn 8.4 ms, drawn->
+image 3.2, image->composed 1.9, composed->syncAndDraw returned 1.4, sync returned->encoded 47.7.
+So the draw and its fence cost ~1.5 ms; the rest is encoder input-queue drain (about 3 frames at
+60 fps), not the hardware-Bitmap upload. Fix A/B (`composecoalesce`, at most one queued image
+draw): A total 62.7 vs B 62.0 ms, -0.7 ms, reverted (flag stays OFF). A second try
+(`composepace`, image draws at 30 fps) cut synced->encoded 49.3 -> 28.4 ms but added a 17.9 ms
+wait for the composed image and lost 6.4 ms overall (A 64.3 vs B 70.7), so it stays OFF; B also
+showed one 2.1 s outlier. Encoder A/B in direct mode, 50 keys each, interleaved: `smallenc`
+(1600x900) p50 A 61.0/58.1/58.0 (median 58.1) vs B 56.6/54.6/55.5 (55.5), -2.6 ms at p50 (under
+the 3 ms bar) but p95 80.3 -> 68.1 and drawn>encoded 35.6 -> 32.5; kept as a flag, OFF, for the
+owner's size decision. PC `--fast-input` (dedicated sender thread, TLS writes behind one mutex,
+input order kept; the pipeline stops draining input in this mode): p50 A 57.3/61.0/55.5 (57.3)
+vs B 57.7/57.0/58.5 (57.7), +0.4 ms; pc>phone 12.9 -> 12.1 ms, under the bar. No gain, so the
+flag stays OFF; the PC-side queue was not the bottleneck on this path.
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -135,5 +151,5 @@ today's shell path. GPU load could not be read on this phone (kgsl busy files no
 | B-166 | If both the receiver and its lock-guard are killed, the PC stays on the lock desktop until the next `view` or `lock-recover`. | `pc/udreceiver/src/lock.rs` (`start_guard`, `cmd_guard`, journal recovery) | code-only | major |
 | B-167 | Release builds run debug work: `probeGuestSignatures` runs on every moved guest activity and the engine logs `B1_SERVICE_*` lines on every service call. | `GuestPresentationHost.java` `moveAfterResume`, `B1_SERVICE` patches in `android/engine/fetch-source.sh` | code-only | minor |
 | B-169 | `android/gradlew` is a custom bash script with no `gradlew.bat` and no Gradle wrapper jar, so Windows builds need Git Bash or WSL. | `android/gradlew` | code-only | minor |
-| B-175 | Direct-draw proof (debug, `directdraw` OFF): drawing with HardwareRenderer into the encoder input surface cuts typing p50 79.9 -> 54.0 ms (dispatch>drawn 12.3 -> 1.6, drawn>encoded 43.7 -> 32.1). A composed ImageReader surface works but adds ~47 ms image->encoded (key->encoded 57.2 ms, composed stream 62-64 fps, +9.8 MB PSS). | `android/app/.../DirectProbe.kt` (`DirectProbeRenderer`, `ComposedProbeView`), `Phase5Encoder.kt` (`directMode`), `Phase5Session.kt` (`enableVideo`, `startComposeProbe`, `logQ2`), `Phase12Tuning.kt` | phone | minor |
+| B-175 | Direct-draw proof (debug, `directdraw` OFF): drawing with HardwareRenderer into the encoder input surface cuts typing p50 79.9 -> 54.0 ms (dispatch>drawn 12.3 -> 1.6, drawn>encoded 43.7 -> 32.1). A composed ImageReader surface works but adds ~47 ms image->encoded (key->encoded 57.2 ms, composed stream 62-64 fps, +9.8 MB PSS); follow-up: the draw/fence is only 1.5 ms, encoder queue drain is ~48 ms, coalescing -0.7 ms (OFF), 30 fps pacing loses 6.4 ms (OFF), 1600x900 -2.6 ms p50 / -12 ms p95 (flag OFF), PC `--fast-input` +0.4 ms (OFF). | `android/app/.../DirectProbe.kt` (`DirectProbeRenderer`, `ComposedProbeView`), `Phase5Encoder.kt` (`directMode`), `Phase5Session.kt` (`enableVideo`, `startComposeProbe`, `logQ2`), `Phase12Tuning.kt` | phone | minor |
 | B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms. Fixed in part by `oprate` (p50 99.3 -> 86.9 ms). C5 (`vdhz`, 90 Hz VirtualDisplay + 90 fps encode) reached a real 90 Hz display but did not move drawn>avail or dispatch>drawn (p50 +2.2 ms); the remaining target is drawn>avail ~21 ms (VirtualDisplay composition, no public API shortens it). | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Desktop.kt` (`createDisplay`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | minor |

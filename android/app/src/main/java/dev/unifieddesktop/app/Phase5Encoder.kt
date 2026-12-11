@@ -333,6 +333,13 @@ class Phase5Encoder(
             // order (KEY_LOW_LATENCY and KEY_PRIORITY last) instead of dropping all of them,
             // and log the set that was finally applied.
             val initial = LinkedHashMap<String, Int>(optionalKeysFor(includeIntraRefresh = Phase12Tuning.intraRefreshPeriod > 0))
+            // B-176 Part 2 A/B switches: remove (or add) one named key at a time.
+            if (!Phase12Tuning.encLowLatencyKeys) {
+                initial.remove(MediaFormat.KEY_LOW_LATENCY)
+                initial.remove("vendor.qti-ext-enc-low-latency.enable")
+            }
+            if (!Phase12Tuning.encPriority) initial.remove(MediaFormat.KEY_PRIORITY)
+            if (Phase12Tuning.sliceOne) initial.put("vendor.qti-ext-enc-slice.spacing", 1)
             // B-173 C2: ask the codec to run unthrottled. Short.MAX_VALUE is the documented
             // sentinel for "no operating-rate limit" in KEY_OPERATING_RATE.
             if (Phase12Tuning.operatingRateMax) {
