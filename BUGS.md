@@ -60,8 +60,8 @@ System.nanoTime(); a PC that predates them still parses the six-field line. Both
 changed in one commit.
 
 B-173 C1 tried 2026-12-11, phone, interleaved A/B A B A B A B (50 keys per run): a second draw
-1 ms after the urgent frame (flag `flushframe`). A p50 median 95.7 ms, B p50 median 93.8 ms
-(-1.9 ms, under the 3 ms bar) and gl>encoded A 34.9 vs B 34.0 ms, so it was removed; the flag
+1 ms after the urgent frame (flag `flushframe`). A p50 median 96.6 ms, B p50 median 94.9 ms
+(-1.7 ms, under the 3 ms bar) and gl>encoded A 36.6 vs B 34.9 ms, so it was removed; the flag
 is not in the code.
 
 B-173 C2 kept 2026-12-11, phone, interleaved A/B: `KEY_OPERATING_RATE = Short.MAX_VALUE`
@@ -75,7 +75,7 @@ that costs 0.3 ms). Next target inside this row: `drawn>avail` ~21 ms, which is 
 composition - no public API shortens it; only a different capture path does.
 
 Three confirmation runs after C2 shipped ON (phone, USB tethering, 50 keys, 3 min cooldown):
-p50 80.3, 82.5 and 82.5 ms; gl>encoded 23.8, 25.6 and 25.5 ms (medians 82.5 and 25.5).
+p50 80.3, 82.5 and 85.6 ms; gl>encoded 23.8, 25.6 and 27.5 ms (medians 82.5 and 25.6).
 
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
