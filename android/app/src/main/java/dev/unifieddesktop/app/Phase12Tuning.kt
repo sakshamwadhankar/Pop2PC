@@ -74,6 +74,16 @@ object Phase12Tuning {
     @Volatile var operatingRateMax = true
         private set
 
+    /**
+     * B-173 C5: request a 90 Hz refresh for the desktop VirtualDisplay
+     * (VirtualDisplayConfig.Builder.setRequestedRefreshRate on API 34+) and run the encoder
+     * plan at 90 fps. OFF by default; `p12:vdhz:0|1` switches it with no reinstall. Both
+     * consumers read it when video starts (display creation and encoder configure), so set
+     * the flag BEFORE each run.
+     */
+    @Volatile var vdhz90Hz = false
+        private set
+
     /** Last profile applied, for logs and tests. */
     @Volatile var profile = 0
         private set
@@ -84,8 +94,16 @@ object Phase12Tuning {
      */
     fun setFlag(name: String, on: Boolean): Boolean = when (name.trim().lowercase()) {
         "oprate" -> { operatingRateMax = on; true }
+        "vdhz" -> { vdhz90Hz = on; true }
         else -> false
     }
+
+    /**
+     * Pure: the encoder fps for a quality plan under the vdhz flag - 90 when the flag is on
+     * (never lower than the plan asked for), the plan's own fps otherwise.
+     */
+    fun encoderFps(planFps: Int, vdhz: Boolean): Int =
+        if (vdhz) maxOf(90, planFps) else planFps
 
     fun setAll(on: Boolean) = setProfile(if (on) 1 else 0)
 
@@ -145,5 +163,5 @@ object Phase12Tuning {
     fun describe(): String =
         "P12TUNING profile=$profile encoder=$lowLatencyEncoder inputFrame=$inputTriggeredFrame " +
             "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")} " +
-            "oprate=$operatingRateMax"
+            "oprate=$operatingRateMax vdhz=$vdhz90Hz"
 }

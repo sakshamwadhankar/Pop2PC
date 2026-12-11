@@ -94,4 +94,25 @@ class Phase12TuningTest {
         Phase12Tuning.setProfile(1)
         assertTrue(Phase12Tuning.operatingRateMax)
     }
+
+    /** B-173 C5: the vdhz switch ships OFF and is settable by name (`p12:vdhz:0|1`). */
+    @Test
+    fun b173_vdhz_defaults_off_and_is_settably_named() {
+        reset()
+        assertFalse(Phase12Tuning.vdhz90Hz)
+        assertTrue(Phase12Tuning.setFlag("VDHZ", true))
+        assertTrue(Phase12Tuning.vdhz90Hz)
+        assertTrue(Phase12Tuning.setFlag("vdhz", false))
+        assertFalse(Phase12Tuning.vdhz90Hz)
+        assertTrue(Phase12Tuning.describe().contains("vdhz=false"))
+    }
+
+    /** B-173 C5: pure helper - 90 fps when the flag is on, the plan's fps otherwise. */
+    @Test
+    fun b173_encoderFps_follows_the_vdhz_flag() {
+        assertEquals(60, Phase12Tuning.encoderFps(60, vdhz = false))
+        assertEquals(30, Phase12Tuning.encoderFps(30, vdhz = false))
+        assertEquals(90, Phase12Tuning.encoderFps(60, vdhz = true))
+        assertEquals(90, Phase12Tuning.encoderFps(90, vdhz = true))
+    }
 }

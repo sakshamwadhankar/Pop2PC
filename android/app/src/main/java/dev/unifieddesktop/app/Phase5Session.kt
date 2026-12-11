@@ -138,14 +138,18 @@ class Phase5Session(
         }
         val plan = QualityPref.plan(service)
         activeBitrate = plan.bitrate
-        activeFps = plan.fps
+        // B-173 C5: `vdhz` runs the encoder plan at 90 fps (KEY_FRAME_RATE and the pacing
+        // interval); the pacing governor keeps coercing into this fps afterwards.
+        val fps = Phase12Tuning.encoderFps(plan.fps, Phase12Tuning.vdhz90Hz)
+        activeFps = fps
         planBitrate = plan.bitrate
         abrState = Phase5Abr.State(plan.bitrate)
-        say("P5 quality=${plan.label} ${plan.bitrate / 1_000_000}Mbps ${plan.fps}fps (desktop ${wantedW}x$wantedH)")
+        say("P5 quality=${plan.label} ${plan.bitrate / 1_000_000}Mbps ${fps}fps " +
+            "vdhz=${Phase12Tuning.vdhz90Hz} (desktop ${wantedW}x$wantedH)")
         val enc = Phase5Encoder(
             wantedW, wantedH, encoderListener(),
             bitrate = plan.bitrate,
-            fps = plan.fps,
+            fps = fps,
         )
         encoder = enc
         if (!enc.prepare()) {

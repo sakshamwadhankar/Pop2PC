@@ -82,13 +82,30 @@ class Phase5Desktop(
             // (HarnessActivity.createDisplay). Adding VIRTUAL_DISPLAY_FLAG_PUBLIC makes the
             // window add fail with InvalidDisplayException on ColorOS (phone 2026-10-19).
             val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            val d = dm.createVirtualDisplay("phase5-desktop", displayW, displayH, DPI, surface, flags)
+            // B-173 C5: `vdhz` requests 90 Hz for this display. The refresh request needs
+            // VirtualDisplayConfig (API 34+); the legacy createVirtualDisplay has no rate
+            // parameter. Same name, size, DPI, flags and surface as the legacy path.
+            val d = if (Phase12Tuning.vdhz90Hz && android.os.Build.VERSION.SDK_INT >= 34) {
+                val cfg = android.hardware.display.VirtualDisplayConfig
+                    .Builder("phase5-desktop", displayW, displayH, DPI)
+                    .setFlags(flags)
+                    .setSurface(surface)
+                    .setRequestedRefreshRate(90f)
+                    .build()
+                android.util.Log.i(TAG, "virtual display: vdhz requesting 90 Hz")
+                dm.createVirtualDisplay(cfg)
+            } else {
+                dm.createVirtualDisplay("phase5-desktop", displayW, displayH, DPI, surface, flags)
+            } ?: throw RuntimeException("createVirtualDisplay returned null")
             vd = d
             val display = d.display ?: throw RuntimeException("virtual display has no Display")
             // Do not gate on Display.getState(): for an app-created display this reads
             // STATE_UNKNOWN for a while (verified on the phone) even though the system
             // brings it up ~0.5 s later. showPresentation() retries instead.
-            android.util.Log.i(TAG, "virtual display id=${display.displayId} state=${display.state}")
+            // B-173 C5: log the rate the display really reports (A/B evidence).
+            android.util.Log.i(TAG,
+                "virtual display id=${display.displayId} state=${display.state} " +
+                    "refreshRate=${display.refreshRate} vdhz=${Phase12Tuning.vdhz90Hz}")
             true
         } catch (t: Throwable) {
             android.util.Log.e(TAG, "virtual display failed", t)
