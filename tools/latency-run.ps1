@@ -96,8 +96,16 @@ $deadline = (Get-Date).AddSeconds(90)
 while ((Get-Date) -lt $deadline -and -not $recv.HasExited) {
     $open = Broadcast "phase4x" "p6:open:test"
     Start-Sleep -Milliseconds 300
-    $arm = Broadcast "phase4x" "p6:probe-chip on"
-    if ($arm -match "probe=on") { $armed = $true; break }
+    # `am broadcast` prints no receiver data, so the harness answer never comes back through
+    # the shell: it only appears in logcat as "P6DISPATCH answer=probe=on ...". Detect the
+    # arming there. The command carries no space on purpose - PowerShell 5.1 drops the
+    # second half of an --es value at the space - and `probe-chip` with no argument arms the
+    # chip (Phase6Dispatch.ProbeCommands.chipOn: anything but "off").
+    Invoke-Adb @("logcat", "-c") | Out-Null
+    Broadcast "phase4x" "p6:probe-chip" | Out-Null
+    Start-Sleep -Milliseconds 300
+    $lc = Invoke-Adb @("logcat", "-d")
+    if ($lc -match "P6DISPATCH answer=probe=on") { $armed = $true; break }
     Start-Sleep -Milliseconds 700
 }
 if (-not $armed) { Write-Host "WARNING: probe chip never armed (no live desktop?)" }
