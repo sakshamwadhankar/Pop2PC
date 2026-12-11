@@ -46,6 +46,8 @@ internal fun intraRefreshKeys(period: Int): Map<String, Int> =
  * latency-critical keys drop first; KEY_LOW_LATENCY and KEY_PRIORITY drop last.
  */
 internal val optionalKeyDropOrder = listOf(
+    // B-173 C2: a diagnostic knob only, so it is the first to go if a codec refuses it.
+    MediaFormat.KEY_OPERATING_RATE,
     MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES,
     "vendor.qti-ext-enc-low-latency.enable",
     MediaFormat.KEY_MAX_B_FRAMES,
@@ -319,6 +321,11 @@ class Phase5Encoder(
             // order (KEY_LOW_LATENCY and KEY_PRIORITY last) instead of dropping all of them,
             // and log the set that was finally applied.
             val initial = LinkedHashMap<String, Int>(optionalKeysFor(includeIntraRefresh = Phase12Tuning.intraRefreshPeriod > 0))
+            // B-173 C2: ask the codec to run unthrottled. Short.MAX_VALUE is the documented
+            // sentinel for "no operating-rate limit" in KEY_OPERATING_RATE.
+            if (Phase12Tuning.operatingRateMax) {
+                initial.put(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            }
             if (Phase12Tuning.lowLatencyEncoder) initial.putAll(p12Keys())
             var configured: MediaCodec? = null
             val (applied, droppedKeys) = negotiateOptionalKeys(initial) { keys ->

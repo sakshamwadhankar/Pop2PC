@@ -65,9 +65,26 @@ object Phase12Tuning {
     @Volatile var inputRedrawTwice = false
         private set
 
+    /**
+     * B-173 C2: KEY_OPERATING_RATE = Short.MAX_VALUE tells the codec the app wants it running
+     * unthrottled. OFF by default (a vendor codec may reject the key; the optional-key drop
+     * ladder then removes it alone). The A/B sets it with `p12:oprate:1`.
+     */
+    @Volatile var operatingRateMax = false
+        private set
+
     /** Last profile applied, for logs and tests. */
     @Volatile var profile = 0
         private set
+
+    /**
+     * B-173 harness switch for the Part-2 candidates, so an A/B never needs a reinstall.
+     * Returns false for an unknown name (the caller then logs the known set).
+     */
+    fun setFlag(name: String, on: Boolean): Boolean = when (name.trim().lowercase()) {
+        "oprate" -> { operatingRateMax = on; true }
+        else -> false
+    }
 
     fun setAll(on: Boolean) = setProfile(if (on) 1 else 0)
 
@@ -126,5 +143,6 @@ object Phase12Tuning {
 
     fun describe(): String =
         "P12TUNING profile=$profile encoder=$lowLatencyEncoder inputFrame=$inputTriggeredFrame " +
-            "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")}"
+            "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")} " +
+            "oprate=$operatingRateMax"
 }

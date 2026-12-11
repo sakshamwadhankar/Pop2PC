@@ -96,6 +96,17 @@ object Phase4Dispatch {
                             Phase4Log.say(ctx, "P12TUNING unknown profile [$arg]; keep ${Phase12Tuning.describe()}")
                         }
                     }
+                    // B-173: a named Phase12Tuning switch, so an interleaved A/B never
+                    // needs a reinstall:  p12:oprate:0|1  sets KEY_OPERATING_RATE.
+                    "p12" -> {
+                        val name = arg.substringBefore(':').trim()
+                        val on = arg.substringAfter(':', "1").trim() != "0"
+                        if (Phase12Tuning.setFlag(name, on)) {
+                            Phase4Log.say(ctx, Phase12Tuning.describe())
+                        } else {
+                            Phase4Log.say(ctx, "P12FLAG unknown [$name]; keep ${Phase12Tuning.describe()}")
+                        }
+                    }
                     // T15-4 item 3: the ABR rule-zero A/B switch (`p12abr:0` = BEFORE run,
                     // `p12abr:1` = AFTER run). Not debug-gated: it changes a measured
                     // behaviour for the before/after tables, not a security decision.

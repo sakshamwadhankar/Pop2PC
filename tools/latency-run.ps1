@@ -22,7 +22,11 @@ param(
     [string]$Addr = "auto",
     [string]$Serial = "2c0f6edc",
     [switch]$NoInstall,
-    [switch]$KeepStayOn
+    [switch]$KeepStayOn,
+    # B-173: a Phase12Tuning switch for this run, e.g. "oprate:1". It must be
+    # set before the encoder is configured, which happens on the PC's video-on, so this is
+    # sent right before the receiver starts. Empty means today's behaviour.
+    [string]$P12 = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,6 +86,12 @@ Invoke-Adb @("shell", "monkey", "-p", "dev.unifieddesktop.app",
 Start-Sleep -Milliseconds 1200
 Broadcast "phase11x" "link-start" | Out-Null
 Start-Sleep -Seconds 2
+
+if ($P12 -ne "") {
+    Write-Host "== p12 flag $P12"
+    Broadcast "phase4x" "p12:$P12" | Out-Null
+    Start-Sleep -Milliseconds 300
+}
 
 Write-Host "== udreceiver view --addr $Addr --no-lock --type-test $Keys  -> $log"
 $recv = Start-Process -FilePath $exe `

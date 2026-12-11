@@ -76,4 +76,21 @@ class Phase12TuningTest {
     fun tcp_no_delay_defaults_on_b152() {
         assertTrue(Phase12Tuning.DEFAULT_TCP_NO_DELAY)
     }
+
+    /** B-173: the oprate switch ships OFF, so a build without the harness behaves as
+     *  today; the harness switch sets it by name. flushframe was measured with no gain and
+     *  is not in the code. */
+    @Test
+    fun b173_oprate_defaults_off_and_is_settably_named() {
+        reset()
+        assertFalse(Phase12Tuning.operatingRateMax)
+        assertTrue(Phase12Tuning.setFlag("OPRATE", true))
+        assertTrue(Phase12Tuning.operatingRateMax)
+        assertFalse(Phase12Tuning.setFlag("nosuchflag", true))
+        assertFalse("flushframe must be gone", Phase12Tuning.setFlag("flushframe", true))
+        assertTrue(Phase12Tuning.describe().contains("oprate=true"))
+        // A profile change must not disturb the B-173 switch.
+        Phase12Tuning.setProfile(1)
+        assertTrue(Phase12Tuning.operatingRateMax)
+    }
 }
