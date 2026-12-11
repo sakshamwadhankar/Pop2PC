@@ -67,10 +67,11 @@ object Phase12Tuning {
 
     /**
      * B-173 C2: KEY_OPERATING_RATE = Short.MAX_VALUE tells the codec the app wants it running
-     * unthrottled. OFF by default (a vendor codec may reject the key; the optional-key drop
-     * ladder then removes it alone). The A/B sets it with `p12:oprate:1`.
+     * unthrottled. ON by default since the phone A/B (p50 99.3 -> 86.9 ms, gl>encoded
+     * 36.6 -> 26.3 ms); `p12:oprate:0` turns it off for a BEFORE run. It stays in the
+     * optional-key drop ladder, so a codec that rejects it keeps the rest of the set.
      */
-    @Volatile var operatingRateMax = false
+    @Volatile var operatingRateMax = true
         private set
 
     /** Last profile applied, for logs and tests. */

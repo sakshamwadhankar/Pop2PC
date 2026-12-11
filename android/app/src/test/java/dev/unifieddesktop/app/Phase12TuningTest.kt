@@ -77,15 +77,16 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.DEFAULT_TCP_NO_DELAY)
     }
 
-    /** B-173: the oprate switch ships OFF, so a build without the harness behaves as
-     *  today; the harness switch sets it by name. flushframe was measured with no gain and
-     *  is not in the code. */
+    /** B-173: the oprate switch ships ON after the phone A/B (p50 99.3 -> 86.9 ms), and the
+     *  harness sets it by name so a BEFORE run is `p12:oprate:0`. flushframe was measured with
+     *  no gain and is not in the code. */
     @Test
-    fun b173_oprate_defaults_off_and_is_settably_named() {
+    fun b173_oprate_defaults_on_and_is_settably_named() {
         reset()
-        assertFalse(Phase12Tuning.operatingRateMax)
-        assertTrue(Phase12Tuning.setFlag("OPRATE", true))
         assertTrue(Phase12Tuning.operatingRateMax)
+        assertTrue(Phase12Tuning.setFlag("OPRATE", false))
+        assertFalse(Phase12Tuning.operatingRateMax)
+        assertTrue(Phase12Tuning.setFlag("oprate", true))
         assertFalse(Phase12Tuning.setFlag("nosuchflag", true))
         assertFalse("flushframe must be gone", Phase12Tuning.setFlag("flushframe", true))
         assertTrue(Phase12Tuning.describe().contains("oprate=true"))
