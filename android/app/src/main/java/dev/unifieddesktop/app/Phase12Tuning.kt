@@ -84,6 +84,14 @@ object Phase12Tuning {
     @Volatile var vdhz90Hz = false
         private set
 
+    /**
+     * B-175 proof: draw the desktop ourselves with HardwareRenderer straight into the
+     * encoder's input surface, with no VirtualDisplay and no GL thread. Debug-only; the
+     * session gates it on BuildConfig.DEBUG. OFF by default; `p12:directdraw:0|1`.
+     */
+    @Volatile var directdraw = false
+        private set
+
     /** Last profile applied, for logs and tests. */
     @Volatile var profile = 0
         private set
@@ -95,6 +103,7 @@ object Phase12Tuning {
     fun setFlag(name: String, on: Boolean): Boolean = when (name.trim().lowercase()) {
         "oprate" -> { operatingRateMax = on; true }
         "vdhz" -> { vdhz90Hz = on; true }
+        "directdraw" -> { directdraw = on; true }
         else -> false
     }
 
@@ -163,5 +172,5 @@ object Phase12Tuning {
     fun describe(): String =
         "P12TUNING profile=$profile encoder=$lowLatencyEncoder inputFrame=$inputTriggeredFrame " +
             "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")} " +
-            "oprate=$operatingRateMax vdhz=$vdhz90Hz"
+            "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw"
 }

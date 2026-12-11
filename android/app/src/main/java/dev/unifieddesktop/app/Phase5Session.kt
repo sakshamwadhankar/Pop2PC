@@ -72,6 +72,9 @@ class Phase5Session(
     private var encoder: Phase5Encoder? = null
     private var desktop: Phase5Desktop? = null
 
+    // B-175 (debug-only proof): direct drawing into the encoder input surface.
+    private var directRenderer: DirectProbeRenderer? = null
+
     private val dropped = AtomicInteger(0)
     private val sentFrames = AtomicInteger(0)
     private val sentBytes = AtomicLong(0)
@@ -146,10 +149,12 @@ class Phase5Session(
         abrState = Phase5Abr.State(plan.bitrate)
         say("P5 quality=${plan.label} ${plan.bitrate / 1_000_000}Mbps ${fps}fps " +
             "vdhz=${Phase12Tuning.vdhz90Hz} (desktop ${wantedW}x$wantedH)")
+        val direct = BuildConfig.DEBUG && Phase12Tuning.directdraw
         val enc = Phase5Encoder(
             wantedW, wantedH, encoderListener(),
             bitrate = plan.bitrate,
             fps = fps,
+            directMode = direct,
         )
         encoder = enc
         if (!enc.prepare()) {
@@ -158,6 +163,31 @@ class Phase5Session(
             encoder = null
             videoGate.set(false)
             return false
+        }
+        if (direct) {
+            val surf = enc.directInputSurface
+            if (surf == null) {
+                say("P5 direct encoder has no input surface")
+                enc.stop()
+                encoder = null
+                videoGate.set(false)
+                return false
+            }
+            val renderer = DirectProbeRenderer(
+                surf, wantedW, wantedH,
+                onKeyDraw = { tUs ->
+                    val p = probe.get()
+                    if (p != null && p.tDrawUs == 0L) p.tDrawUs = tUs
+                },
+                onFrameDrawn = { _, _, _ -> },
+            )
+            directRenderer = renderer
+            renderer.start()
+            enc.directRedraw = { renderer.requestDraw() }
+            Phase5Dispatch.bind(this)
+            main.postDelayed({ enc.redrawNow(); enc.requestKeyframe() }, 300)
+            say("P5 direct-draw probe up ${wantedW}x$wantedH encoder=${enc.codecName}")
+            return true
         }
         val st = enc.surfaceTexture
         if (st == null) {
@@ -250,6 +280,8 @@ class Phase5Session(
         if (counts.get().first != 0 || counts.get().second != 0) {
             say("P5 release-all on stop keys=${counts.get().first} buttons=${counts.get().second}")
         }
+        directRenderer?.stop()
+        directRenderer = null
         val d = desktop
         desktop = null
         val preserveDesktop = why.contains("link lost", ignoreCase = true) ||
@@ -471,9 +503,15 @@ class Phase5Session(
         // The last two fields split drawn>encoded: availUs is when the picture became
         // available to the encoder and ptsUs is what eglPresentationTimeANDROID carried, so
         // avail>gl + gl>encoded + drawn>avail add up to the old stage. A PC that predates
-        // them parses the first six fields and ignores the rest.
-        val line = "lat ${p.tPcUs} ${p.tRecvUs} ${p.tDispatchUs} ${p.tDrawUs} $tEncUs $seq " +
-            "${p.availUs} ${p.ptsUs}"
+        // them parses the first six fields and ignores the rest. B-175 direct mode has no
+        // availability stamp (there is no SurfaceTexture), so it sends the six fields only
+        // and drawn>encoded stays one stage.
+        val line = if (directRenderer != null) {
+            "lat ${p.tPcUs} ${p.tRecvUs} ${p.tDispatchUs} ${p.tDrawUs} $tEncUs $seq"
+        } else {
+            "lat ${p.tPcUs} ${p.tRecvUs} ${p.tDispatchUs} ${p.tDrawUs} $tEncUs $seq " +
+                "${p.availUs} ${p.ptsUs}"
+        }
         writer.push(Phase4Protocol.Message.create(Phase4Protocol.CH_CONTROL, line.toByteArray()))
         say("P5PROBE lat send seq=$seq tDrawUs=${p.tDrawUs}")
         say("P5 LAT $line")
@@ -558,18 +596,26 @@ class Phase5Session(
                         // Audit B-139b: this ran (logcat + file append) on the session thread
                         // for every keystroke; debug builds keep the probe timeline.
                         if (BuildConfig.DEBUG) say("P5PROBE keydown vk=${e.vk} probe armed")
-                        main.post {
+                        val dr = directRenderer
+                        if (dr != null) {
+                            // B-175: no view and no display tick. Stamp the dispatch here and
+                            // let the renderer draw at once; it sets tDrawUs before syncAndDraw.
                             pr.tDispatchUs = System.nanoTime() / 1000
-                            val handled = desktop?.key(true, Phase5Protocol.vkToKeycode(e.vk), e.scan, Phase5Protocol.modsToMetaState(e.mods)) ?: false
-                            if (!handled && Phase5Protocol.vkToKeycode(e.vk) != 0) {
-                                say("P5 key vk=${e.vk} code=${Phase5Protocol.vkToKeycode(e.vk)} NOT handled by the view")
+                            dr.keyDown()
+                        } else {
+                            main.post {
+                                pr.tDispatchUs = System.nanoTime() / 1000
+                                val handled = desktop?.key(true, Phase5Protocol.vkToKeycode(e.vk), e.scan, Phase5Protocol.modsToMetaState(e.mods)) ?: false
+                                if (!handled && Phase5Protocol.vkToKeycode(e.vk) != 0) {
+                                    say("P5 key vk=${e.vk} code=${Phase5Protocol.vkToKeycode(e.vk)} NOT handled by the view")
+                                }
                             }
-                        }
-                        if (Phase12Tuning.inputTriggeredFrame) {
-                            // Profile 1 lets the view draw the flash first; profiles 2/3 may
-                            // queue an immediate and/or a second redraw.
-                            for (delay in Phase12Tuning.redrawDelaysMs()) {
-                                main.postDelayed({ encoder?.redrawNow() }, delay.toLong())
+                            if (Phase12Tuning.inputTriggeredFrame) {
+                                // Profile 1 lets the view draw the flash first; profiles 2/3 may
+                                // queue an immediate and/or a second redraw.
+                                for (delay in Phase12Tuning.redrawDelaysMs()) {
+                                    main.postDelayed({ encoder?.redrawNow() }, delay.toLong())
+                                }
                             }
                         }
                     } else {

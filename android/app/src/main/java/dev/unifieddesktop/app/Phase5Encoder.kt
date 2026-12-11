@@ -113,6 +113,11 @@ class Phase5Encoder(
      */
     private val captureWidth: Int = width,
     private val captureHeight: Int = height,
+    /**
+     * B-175 proof: keep MediaCodec + createInputSurface() + outputLoop, but start NO GL
+     * thread and NO SurfaceTexture. The caller draws into [directInputSurface] itself.
+     */
+    private val directMode: Boolean = false,
 ) {
 
     /**
@@ -201,6 +206,13 @@ class Phase5Encoder(
 
     @Volatile var codecName: String = "(none)"
         private set
+
+    /** B-175 direct mode: the encoder's own input surface for a caller-side renderer. */
+    @Volatile var directInputSurface: Surface? = null
+        private set
+
+    /** B-175 direct mode: ask the caller to draw (keyframe request, initial frame). */
+    @Volatile var directRedraw: (() -> Unit)? = null
 
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
@@ -368,6 +380,15 @@ class Phase5Encoder(
             }
             Log.i(TAG, "encoder name=$codecName size=${width}x$height bitrate=$bitrate fps=$fps")
 
+            // B-175: direct mode exposes the input surface and never starts the GL path.
+            if (directMode) {
+                directInputSurface = s
+                running.set(true)
+                outThread = Thread({ outputLoop() }, "p5-enc-out").also { it.start() }
+                Log.i(TAG, "direct mode: no GL thread, input surface exposed")
+                return true
+            }
+
             glThread = HandlerThread("p5-gl").also { it.start() }
             glHandler = Handler(glThread!!.looper)
             glHandler!!.post { glInitAndLoop(s) }
@@ -396,11 +417,15 @@ class Phase5Encoder(
         } catch (t: Throwable) {
             Log.w(TAG, "request sync frame failed: $t")
         }
+        if (directMode) { directRedraw?.invoke(); return }
         glHandler?.post { drawFrame(System.nanoTime(), true) }
     }
 
     /** Immediate redraw of the last frame (input reactions must never wait for a tick). */
-    fun redrawNow() = glHandler?.post { drawFrame(System.nanoTime(), true) } ?: Unit
+    fun redrawNow() {
+        if (directMode) { directRedraw?.invoke(); return }
+        glHandler?.post { drawFrame(System.nanoTime(), true) }
+    }
 
     /**
      * A key/button/wheel just arrived on the input thread. The next frame the display
@@ -444,6 +469,8 @@ class Phase5Encoder(
         try { inputSurface?.release() } catch (_: Throwable) {}
         inputSurface = null
         surfaceTexture = null
+        directInputSurface = null
+        directRedraw = null
     }
 
     // ------------------------------------------------------------------ GL

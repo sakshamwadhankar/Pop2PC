@@ -26,7 +26,10 @@ param(
     # B-173: a Phase12Tuning switch for this run, e.g. "oprate:1". It must be
     # set before the encoder is configured, which happens on the PC's video-on, so this is
     # sent right before the receiver starts. Empty means today's behaviour.
-    [string]$P12 = ""
+    [string]$P12 = "",
+    # B-175: directdraw has no shell and no flash chip to arm, and the retry loop clears
+    # logcat every round. Skip the Test-window/arming step for those runs.
+    [switch]$NoProbe
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,7 +92,9 @@ Start-Sleep -Seconds 2
 
 if ($P12 -ne "") {
     Write-Host "== p12 flag $P12"
-    Broadcast "phase4x" "p12:$P12" | Out-Null
+    foreach ($one in $P12.Split(",")) {
+        if ($one -ne "") { Broadcast "phase4x" "p12:$($one.Trim())" | Out-Null }
+    }
     Start-Sleep -Milliseconds 300
 }
 
@@ -101,9 +106,9 @@ $recv = Start-Process -FilePath $exe `
 # The probe needs the live shell, which only exists once the video session is up, and the
 # type test starts typing 500 ms after the first frame. So: open the Test window and arm the
 # chip as soon as the desktop answers, retrying until it does.
-$armed = $false
+$armed = $NoProbe
 $deadline = (Get-Date).AddSeconds(90)
-while ((Get-Date) -lt $deadline -and -not $recv.HasExited) {
+while (-not $NoProbe -and (Get-Date) -lt $deadline -and -not $recv.HasExited) {
     $open = Broadcast "phase4x" "p6:open:test"
     Start-Sleep -Milliseconds 300
     # `am broadcast` prints no receiver data, so the harness answer never comes back through
@@ -119,6 +124,7 @@ while ((Get-Date) -lt $deadline -and -not $recv.HasExited) {
     Start-Sleep -Milliseconds 700
 }
 if (-not $armed) { Write-Host "WARNING: probe chip never armed (no live desktop?)" }
+if ($NoProbe) { Write-Host "== probe arming skipped (-NoProbe)" }
 
 if (-not $recv.HasExited) {
     if (-not $recv.WaitForExit(300000)) {
