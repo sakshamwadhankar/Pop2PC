@@ -17,6 +17,7 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -138,8 +139,19 @@ class Phase5Encoder(
     }
 
     interface Listener {
-        /** One encoded access unit, ready for CH_VIDEO (header packing happens in the session). */
-        fun onAccessUnit(flags: Byte, seq: Int, ptsUs: Long, encodeDoneNs: Long, annexB: ByteArray)
+        /**
+         * One encoded access unit, ready for CH_VIDEO (header packing happens in the session).
+         * [availUs] is when the picture this unit encodes first became available to us (the
+         * SurfaceTexture OnFrameAvailable stamp, phone clock, µs); 0 when unknown.
+         */
+        fun onAccessUnit(
+            flags: Byte,
+            seq: Int,
+            ptsUs: Long,
+            encodeDoneNs: Long,
+            annexB: ByteArray,
+            availUs: Long,
+        )
         /** The encoder could not keep the pace; the session asks the PC for a fresh keyframe. */
         fun onQueuePressure()
     }
@@ -217,6 +229,20 @@ class Phase5Encoder(
 
     /** Buffers the virtual display queued that the GL thread has not latched yet. */
     private val framesPending = AtomicInteger(0)
+    /**
+     * Availability stamps (System.nanoTime, ns) of the buffers the virtual display queued,
+     * oldest first. Filled by the OnFrameAvailable listener on the GL handler thread and
+     * drained by drawFrame, so the pair never races across threads.
+     */
+    private val availQueue = java.util.ArrayDeque<Long>()
+    /** Availability stamp of the buffer drawFrame last latched; GL thread only. */
+    private var lastLatchedAvailNs = 0L
+    /**
+     * availNs of the picture drawn for each presentation stamp (ns -> ns). The output thread
+     * looks up the frame's own pts, which is exactly the value handed to
+     * eglPresentationTimeANDROID, so a buffer cannot be attributed to the wrong draw.
+     */
+    private val drawAvailNs = ConcurrentHashMap<Long, Long>()
     private val drawCount = AtomicInteger(0)
     @Volatile private var lastDrawNs = 0L
     @Volatile private var targetFrameNs = MIN_FRAME_NS
@@ -480,7 +506,15 @@ class Phase5Encoder(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
             st.setOnFrameAvailableListener({
+                // The clock rule: every latency stamp comes from System.nanoTime(), never
+                // SurfaceTexture.getTimestamp() (Android does not document its clock for
+                // VirtualDisplay buffers).
+                val availNs = System.nanoTime()
                 framesPending.incrementAndGet()
+                synchronized(availQueue) {
+                    if (availQueue.size >= 64) availQueue.pollFirst()
+                    availQueue.addLast(availNs)
+                }
                 glHandler?.post {
                     val t = System.nanoTime()
                     // Animated content (the Test window, video, a running app) queues a frame
@@ -546,8 +580,16 @@ class Phase5Encoder(
             // latching only one per draw let a backlog build up (measured ~200 ms of lag).
             val pending = framesPending.getAndSet(0)
             val hadFrame = pending > 0
+            var availNs = lastLatchedAvailNs
             if (hadFrame) {
                 repeat(pending) { st.updateTexImage() }
+                // The newest latched buffer is the one this draw shows.
+                availNs = synchronized(availQueue) {
+                    val newest = availQueue.lastOrNull() ?: 0L
+                    availQueue.clear()
+                    newest
+                }
+                if (availNs != 0L) lastLatchedAvailNs = availNs
                 st.getTransformMatrix(stMatrix)
                 if (dropPreInput && urgent.due(nowNs)) {
                     val ts = st.timestamp
@@ -569,6 +611,12 @@ class Phase5Encoder(
             }
             drawCount.incrementAndGet()
             lastDrawNs = nowNs
+            // Presentation stamp -> availability stamp of the picture drawn into it.
+            val ptsUsKey = nowNs / 1000
+            drawAvailNs[ptsUsKey] = availNs
+            if (drawAvailNs.size > 64) {
+                for (k in drawAvailNs.keys.sorted().drop(32)) drawAvailNs.remove(k)
+            }
             // Phase 12 round 4 diagnosis: one line per GL draw, so the timeline of a key frame
             // (view draw -> GL swap -> encoder output) can be read straight from logcat.
             // Audit B-139b: this ran on the GL thread at up to 60 fps; release builds skip it
@@ -647,9 +695,12 @@ class Phase5Encoder(
                                 "P5PROBE out seq=$mySeq pts=${info.presentationTimeUs} now=${System.nanoTime() / 1000} key=$isKey",
                             )
                         }
+                        // The unit's own presentation stamp selects the availability stamp
+                        // recorded by the draw that produced it.
+                        val availUs = (drawAvailNs.remove(info.presentationTimeUs) ?: 0L) / 1000
                         listener.onAccessUnit(
                             if (isKey) Phase5Protocol.VFLAG_KEYFRAME else 0,
-                            mySeq, info.presentationTimeUs, System.nanoTime(), au
+                            mySeq, info.presentationTimeUs, System.nanoTime(), au, availUs
                         )
                     }
                 }

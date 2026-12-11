@@ -1696,7 +1696,11 @@ fn nearest_epoch(v: i64, now: i64) -> i64 {
 static LAT_RECORDS: Mutex<Vec<LatRecord>> = Mutex::new(Vec::new());
 
 /// One LATSTAGE in milliseconds, kept so the type test can compute percentiles.
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// The last three fields split `drawn_encoded`. They are NaN when the phone's report has no
+/// availability/presentation stamps (an older phone build), and `summarize` ignores non-finite
+/// values, so an old run prints the six stages exactly as before.
+#[derive(Debug, Clone, Copy)]
 struct LatRecord {
     total: f64,
     pc_phone: f64,
@@ -1705,6 +1709,95 @@ struct LatRecord {
     drawn_encoded: f64,
     encoded_rx: f64,
     rx_presented: f64,
+    drawn_avail: f64,
+    avail_gl: f64,
+    gl_encoded: f64,
+}
+
+impl Default for LatRecord {
+    fn default() -> Self {
+        LatRecord {
+            total: 0.0,
+            pc_phone: 0.0,
+            recv_dispatch: 0.0,
+            dispatch_drawn: 0.0,
+            drawn_encoded: 0.0,
+            encoded_rx: 0.0,
+            rx_presented: 0.0,
+            drawn_avail: f64::NAN,
+            avail_gl: f64::NAN,
+            gl_encoded: f64::NAN,
+        }
+    }
+}
+
+/// One phone latency report, as it arrives on the control channel in phone microseconds.
+/// The first six fields are the original format; `avail` and `pts` are appended by the
+/// 2026-12-11 probe so `drawn>encoded` can be split in three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LatReport {
+    pub t_pc: i64,
+    pub recv: i64,
+    pub disp: i64,
+    pub drawn: i64,
+    pub enc: i64,
+    pub seq: u32,
+    pub avail: Option<i64>,
+    pub pts: Option<i64>,
+}
+
+/// Parse a `lat ...` control line. Accepts both the six-field format and the newer eight-field
+/// one, so a PC build and a phone build can be updated in either order. Pure: no clock, no
+/// global state, tested for both formats.
+pub fn parse_lat_report(text: &str) -> Option<LatReport> {
+    let mut it = text.trim().split_whitespace();
+    if it.next()? != "lat" {
+        return None;
+    }
+    let v: Vec<i64> = it.filter_map(|x| x.parse::<i64>().ok()).collect();
+    if v.len() < 6 {
+        return None;
+    }
+    let pair = if v.len() >= 8 { Some((v[6], v[7])) } else { None };
+    Some(LatReport {
+        t_pc: v[0],
+        recv: v[1],
+        disp: v[2],
+        drawn: v[3],
+        enc: v[4],
+        seq: v[5] as u32,
+        avail: pair.map(|p| p.0),
+        pts: pair.map(|p| p.1),
+    })
+}
+
+impl LatReport {
+    /// The stages in milliseconds on one clock. `t_pc` is already epoch-corrected by the
+    /// caller and `off` is the phone-minus-PC clock offset; `rx`/`shown` are PC times. Pure,
+    /// so the arithmetic is unit-tested.
+    fn stages(&self, t_pc: f64, off: f64, rx: f64, shown: f64) -> LatRecord {
+        let ms = |a: f64, b: f64| (b - a) / 1000.0;
+        let (drawn_avail, avail_gl, gl_encoded) = match (self.avail, self.pts) {
+            (Some(a), Some(p)) => (
+                ms(self.drawn as f64, a as f64),
+                ms(a as f64, p as f64),
+                ms(p as f64, self.enc as f64),
+            ),
+            _ => (f64::NAN, f64::NAN, f64::NAN),
+        };
+        LatRecord {
+            total: ms(t_pc, shown),
+            pc_phone: ms(t_pc, self.recv as f64 - off),
+            recv_dispatch: ms(self.recv as f64, self.disp as f64),
+            dispatch_drawn: ms(self.disp as f64, self.drawn as f64),
+            drawn_encoded: ms(self.drawn as f64, self.enc as f64),
+            encoded_rx: ms(self.enc as f64 - off, rx),
+            rx_presented: ms(rx, shown),
+            drawn_avail,
+            avail_gl,
+            gl_encoded,
+        }
+    }
 }
 
 /// Percentiles of one stage set (p50/p90/p95/max) plus the sample count.
@@ -1753,36 +1846,33 @@ fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
     }
 }
 
-/// A phone latency report waiting for its frame (phone microseconds, PC time for t_pc).
+/// A phone latency report waiting for its frame, plus the clock offset at report time
+/// (phone_us = pc_us + off) and the link RTT for the log line.
 struct PendingLat {
-    seq: u32,
-    t_pc: f64,
-    recv: f64,
-    disp: f64,
-    drawn: f64,
-    enc: f64,
-    /// clock offset at report time: phone_us = pc_us + off
+    report: LatReport,
     off: f64,
     rtt: i64,
 }
 
-fn print_latstage(l: &PendingLat, rx: i64, shown: i64) {
-    let ms = |a: f64, b: f64| (b - a) / 1000.0;
-    let (rx, shown) = (rx as f64, shown as f64);
-    let rec = LatRecord {
-        total: ms(l.t_pc, shown),
-        pc_phone: ms(l.t_pc, l.recv - l.off),
-        recv_dispatch: ms(l.recv, l.disp),
-        dispatch_drawn: ms(l.disp, l.drawn),
-        drawn_encoded: ms(l.drawn, l.enc),
-        encoded_rx: ms(l.enc - l.off, rx),
-        rx_presented: ms(rx, shown),
-    };
+/// The three sub-stages of `drawn>encoded`, or an empty string for a report that carries no
+/// availability/presentation stamps (an older phone build).
+fn split_stage_text(rec: &LatRecord) -> String {
+    if !rec.drawn_avail.is_finite() {
+        String::new()
+    } else {
+        format!(
+            " drawn>avail={:.1} avail>gl={:.1} gl>encoded={:.1}",
+            rec.drawn_avail, rec.avail_gl, rec.gl_encoded
+        )
+    }
+}
+
+fn print_latstage(seq: u32, rtt: i64, rec: &LatRecord) {
     println!(
         "[{TAG}] LATSTAGE seq={} total={:.1}ms pc>phone={:.1} recv>dispatch={:.1} \
-         dispatch>drawn={:.1} drawn>encoded={:.1} encoded>pc_rx={:.1} pc_rx>presented={:.1} \
+         dispatch>drawn={:.1} drawn>encoded={:.1} encoded>pc_rx={:.1} pc_rx>presented={:.1}{} \
          (clock rtt {} us)",
-        l.seq,
+        seq,
         rec.total,
         rec.pc_phone,
         rec.recv_dispatch,
@@ -1790,11 +1880,12 @@ fn print_latstage(l: &PendingLat, rx: i64, shown: i64) {
         rec.drawn_encoded,
         rec.encoded_rx,
         rec.rx_presented,
-        l.rtt
+        split_stage_text(rec),
+        rtt
     );
     if let Ok(mut v) = LAT_RECORDS.lock() {
         if v.len() < 4096 {
-            v.push(rec);
+            v.push(*rec);
         }
     }
 }
@@ -1807,8 +1898,22 @@ fn print_lat_summary(sent: u32, recs: &[LatRecord]) {
     let stage = |name: &str, f: fn(&LatRecord) -> f64| {
         format!(" {name}_p50={:.1}", all(f).p50)
     };
+    // The split of drawn>encoded exists only when the run carried the new stamps.
+    let split = {
+        let s = all(|r| r.drawn_avail);
+        if s.n == 0 {
+            String::new()
+        } else {
+            format!(
+                " drawn>avail_p50={:.1} avail>gl_p50={:.1} gl>encoded_p50={:.1}",
+                s.p50,
+                all(|r| r.avail_gl).p50,
+                all(|r| r.gl_encoded).p50
+            )
+        }
+    };
     println!(
-        "[{TAG}] LATSUMMARY n={} sent={sent} p50={:.1} p90={:.1} p95={:.1} max={:.1}{}{}{}{}{}{}",
+        "[{TAG}] LATSUMMARY n={} sent={sent} p50={:.1} p90={:.1} p95={:.1} max={:.1}{}{}{}{}{}{}{}",
         total.n,
         total.p50,
         total.p90,
@@ -1820,6 +1925,7 @@ fn print_lat_summary(sent: u32, recs: &[LatRecord]) {
         stage("drawn>encoded", |r| r.drawn_encoded),
         stage("encoded>pc_rx", |r| r.encoded_rx),
         stage("pc_rx>presented", |r| r.rx_presented),
+        split,
     );
 }
 
@@ -1917,32 +2023,28 @@ impl Pipeline {
     /// microseconds except t_pc) joined with that frame's PC times, as stages on one clock.
     fn handle_lat(&mut self, whole: &[u8], clock: &phase5::ClockSync) {
         let text = String::from_utf8_lossy(whole);
-        let v: Vec<i64> = text.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
-        if v.len() < 6 {
+        let Some(mut report) = parse_lat_report(&text) else {
             println!("[{TAG}] phone-lat (old format) {}", text.trim());
             return;
-        }
-        let t_pc = nearest_epoch(v[0], now_us64()) as f64;
-        let (recv, disp, drawn, enc) = (v[1] as f64, v[2] as f64, v[3] as f64, v[4] as f64);
-        let seq = v[5] as u32;
+        };
         let Some(off) = clock.offset_us() else {
             println!("[{TAG}] phone-lat {} (no clock sync yet)", text.trim());
             return;
         };
+        // The 32-bit wire stamp needs its epoch back before it can meet PC time.
+        report.t_pc = nearest_epoch(report.t_pc, now_us64());
         let lat = PendingLat {
-            seq,
-            t_pc,
-            recv,
-            disp,
-            drawn,
-            enc,
+            report,
             off,
             rtt: clock.best_rtt_us().unwrap_or(-1),
         };
         // The report rides the control channel, which outranks video, so it usually arrives
         // before its own frame: park it until that frame has been presented.
-        match self.frames.iter().rev().find(|f| f.0 == seq) {
-            Some(&(_, rx, shown)) => print_latstage(&lat, rx, shown),
+        match self.frames.iter().rev().find(|f| f.0 == report.seq) {
+            Some(&(_, rx, shown)) => {
+                let rec = lat.report.stages(lat.report.t_pc as f64, lat.off, rx as f64, shown as f64);
+                print_latstage(lat.report.seq, lat.rtt, &rec);
+            }
             None => {
                 if self.pending_lat.len() >= 32 {
                     self.pending_lat.remove(0);
@@ -1954,9 +2056,10 @@ impl Pipeline {
 
     /// After a frame is presented: print any latency report that was waiting for it.
     fn resolve_lat(&mut self, seq: u32, rx: i64, shown: i64) {
-        if let Some(i) = self.pending_lat.iter().position(|l| l.seq == seq) {
+        if let Some(i) = self.pending_lat.iter().position(|l| l.report.seq == seq) {
             let lat = self.pending_lat.remove(i);
-            print_latstage(&lat, rx, shown);
+            let rec = lat.report.stages(lat.report.t_pc as f64, lat.off, rx as f64, shown as f64);
+            print_latstage(seq, lat.rtt, &rec);
         }
     }
 
@@ -3116,5 +3219,43 @@ mod tests {
         assert_eq!(s.p50, 6.0);
         assert_eq!(s.max, 8.0);
         assert!(summarize(&[f64::NAN]).n == 0);
+    }
+
+    /// The old six-field report still parses and still yields the six old stages; the split
+    /// fields stay NaN so a summary over it prints exactly what it printed before.
+    #[test]
+    fn old_lat_format_parses_without_a_split() {
+        let r = parse_lat_report("lat 1000 2000 3000 4000 9000 42").expect("old format parses");
+        assert_eq!(r.seq, 42);
+        assert_eq!((r.recv, r.disp, r.drawn, r.enc), (2000, 3000, 4000, 9000));
+        assert!(r.avail.is_none() && r.pts.is_none());
+        let rec = r.stages(0.0, 0.0, 0.0, 14000.0);
+        assert_eq!(rec.drawn_encoded, 5.0);
+        assert!(rec.drawn_avail.is_nan() && rec.avail_gl.is_nan() && rec.gl_encoded.is_nan());
+        assert_eq!(summarize(&[rec.drawn_avail]).n, 0, "split must stay out of the summary");
+    }
+
+    /// The new eight-field report yields the same six stages plus a split that adds up to
+    /// `drawn>encoded` (the probe must not lose or invent time).
+    #[test]
+    fn new_lat_format_splits_drawn_to_encoded() {
+        let r = parse_lat_report("lat 1000 2000 3000 4000 9000 42 4500 7000")
+            .expect("new format parses");
+        assert_eq!((r.avail, r.pts), (Some(4500), Some(7000)));
+        let rec = r.stages(0.0, 0.0, 0.0, 14000.0);
+        assert_eq!(rec.drawn_encoded, 5.0);
+        assert!((rec.drawn_avail - 0.5).abs() < 1e-9);
+        assert!((rec.avail_gl - 2.5).abs() < 1e-9);
+        assert!((rec.gl_encoded - 2.0).abs() < 1e-9);
+        let sum = rec.drawn_avail + rec.avail_gl + rec.gl_encoded;
+        assert!((sum - rec.drawn_encoded).abs() < 1e-9, "split sum {sum} != stage");
+    }
+
+    /// A truncated or foreign line must not be mistaken for a report.
+    #[test]
+    fn lat_parser_rejects_short_or_wrong_lines() {
+        assert!(parse_lat_report("lat 1 2 3").is_none());
+        assert!(parse_lat_report("latency 1 2 3 4 5 6").is_none());
+        assert!(parse_lat_report("").is_none());
     }
 }

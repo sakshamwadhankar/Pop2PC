@@ -51,6 +51,14 @@ B-156 fixed 2026-12-10, phone, p50 89.7 -> 91.7 ms (no latency change).
 
 B-158 fixed 2026-12-10, phone, p50 90.2 -> 89.7 ms (no latency change).
 
+B-173 probed 2026-12-11, phone (2c0f6edc, USB tethering, median of 3 x 50 keys): the
+`drawn>encoded` stage is the largest single stage (54.5 ms p50 of a 91.2 ms total) and now
+splits into `drawn>avail` 21.3, `avail>gl` 0.3 and `gl>encoded` 33.0 ms, so the encoder's own
+draw-to-output path (gl>encoded) and the composer hand-off (drawn>avail) are the targets. The
+split rides the `lat` control line as two extra fields (availUs, ptsUs) taken from
+System.nanoTime(); a PC that predates them still parses the six-field line. Both ends were
+changed in one commit.
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -77,3 +85,4 @@ B-158 fixed 2026-12-10, phone, p50 90.2 -> 89.7 ms (no latency change).
 | B-166 | If both the receiver and its lock-guard are killed, the PC stays on the lock desktop until the next `view` or `lock-recover`. | `pc/udreceiver/src/lock.rs` (`start_guard`, `cmd_guard`, journal recovery) | code-only | major |
 | B-167 | Release builds run debug work: `probeGuestSignatures` runs on every moved guest activity and the engine logs `B1_SERVICE_*` lines on every service call. | `GuestPresentationHost.java` `moveAfterResume`, `B1_SERVICE` patches in `android/engine/fetch-source.sh` | code-only | minor |
 | B-169 | `android/gradlew` is a custom bash script with no `gradlew.bat` and no Gradle wrapper jar, so Windows builds need Git Bash or WSL. | `android/gradlew` | code-only | minor |
+| B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms, so the encoder output path and the composer hand-off are where the 40 ms target is lost. | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | major |

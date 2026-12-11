@@ -104,6 +104,10 @@ class Phase5Session(
     private class Probe(val tPcUs: Long, val tRecvUs: Long) {
         @Volatile var tDispatchUs = 0L
         @Volatile var tDrawUs = 0L
+        /** When the matched frame's picture became available (SurfaceTexture stamp, µs). */
+        @Volatile var availUs = 0L
+        /** The matched frame's own presentation stamp (µs); set with [availUs]. */
+        @Volatile var ptsUs = 0L
         @Volatile var done = false
         @Volatile var noDrawLogged = false
     }
@@ -385,8 +389,14 @@ class Phase5Session(
 
     /** Shared by the initial encoder and the governor's lower-resolution rebuild. */
     private fun encoderListener() = object : Phase5Encoder.Listener {
-        override fun onAccessUnit(flags: Byte, seq: Int, ptsUs: Long, encodeDoneNs: Long, annexB: ByteArray) =
-            onVideo(flags, seq, ptsUs, encodeDoneNs, annexB)
+        override fun onAccessUnit(
+            flags: Byte,
+            seq: Int,
+            ptsUs: Long,
+            encodeDoneNs: Long,
+            annexB: ByteArray,
+            availUs: Long,
+        ) = onVideo(flags, seq, ptsUs, encodeDoneNs, annexB, availUs)
         override fun onQueuePressure() = requestKeyframe("queue pressure")
     }
 
@@ -405,7 +415,14 @@ class Phase5Session(
     private var videoEnabledAt = 0L
     private var lastVstat = 0L
 
-    private fun onVideo(flags: Byte, seq: Int, ptsUs: Long, encodeDoneNs: Long, annexB: ByteArray) {
+    private fun onVideo(
+        flags: Byte,
+        seq: Int,
+        ptsUs: Long,
+        encodeDoneNs: Long,
+        annexB: ByteArray,
+        availUs: Long,
+    ) {
         if (!running.get()) return
         val isKey = (flags.toInt() and Phase5Protocol.VFLAG_KEYFRAME.toInt()) != 0
         if (isKey) keyframeWatchdog.keyframeSeen()
@@ -438,6 +455,8 @@ class Phase5Session(
             say("P5PROBE video seq=$seq with tDrawUs=0 (no flash drawn yet)")
         }
         if (p != null && !p.done && p.tDrawUs > 0 && ptsUs >= p.tDrawUs) {
+            p.availUs = availUs
+            p.ptsUs = ptsUs
             p.done = true
             sendLatency(p, encodeDoneNs / 1000, seq)
         }
@@ -445,7 +464,12 @@ class Phase5Session(
     }
 
     private fun sendLatency(p: Probe, tEncUs: Long, seq: Int) {
-        val line = "lat ${p.tPcUs} ${p.tRecvUs} ${p.tDispatchUs} ${p.tDrawUs} $tEncUs $seq"
+        // The last two fields split drawn>encoded: availUs is when the picture became
+        // available to the encoder and ptsUs is what eglPresentationTimeANDROID carried, so
+        // avail>gl + gl>encoded + drawn>avail add up to the old stage. A PC that predates
+        // them parses the first six fields and ignores the rest.
+        val line = "lat ${p.tPcUs} ${p.tRecvUs} ${p.tDispatchUs} ${p.tDrawUs} $tEncUs $seq " +
+            "${p.availUs} ${p.ptsUs}"
         writer.push(Phase4Protocol.Message.create(Phase4Protocol.CH_CONTROL, line.toByteArray()))
         say("P5PROBE lat send seq=$seq tDrawUs=${p.tDrawUs}")
         say("P5 LAT $line")
