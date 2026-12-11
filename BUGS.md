@@ -77,6 +77,19 @@ composition - no public API shortens it; only a different capture path does.
 Three confirmation runs after C2 shipped ON (phone, USB tethering, 50 keys, 3 min cooldown):
 p50 80.3, 82.5 and 85.6 ms; gl>encoded 23.8, 25.6 and 27.5 ms (medians 82.5 and 25.6).
 
+B-173 C5 tried 2026-12-11, phone, interleaved A/B A B A B A B (50 keys per run): flag `vdhz`
+requests a 90 Hz VirtualDisplay (VirtualDisplayConfig.Builder.setRequestedRefreshRate(90f),
+API 34+) and runs the encoder plan at 90 fps. The display really reported renderFrameRate 90.0
+(dumpsys display, modeId 88) and the desktop rendered with dropped=0, but the refresh-bound
+stages did not move: drawn>avail A 20.1/20.4/20.3 (median 20.3) vs B 20.9/20.3/20.7 (20.7),
+dispatch>drawn A 13.6/13.4/12.3 (13.4) vs B 14.0/14.8/14.2 (14.2), gl>encoded A 26.3/27.3/24.7
+(26.3) vs B 26.3/26.6/26.9 (26.6); total p50 A median 81.7 vs B median 83.9 (+2.2 ms). No gain,
+so the flag stays OFF by default (`p12:vdhz:0|1` stays available for re-tests). Drag check
+during a B session: the phone encoded every drawn frame (sent==draws, dropped=0) and the PC
+presented every frame (decoded==presented); the fps the PC receives during a synthetic
+drag peaked at ~6 fps in the VSTAT second with the drag, limited by the injected input rate,
+not by the encoder.
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -103,4 +116,4 @@ p50 80.3, 82.5 and 85.6 ms; gl>encoded 23.8, 25.6 and 27.5 ms (medians 82.5 and 
 | B-166 | If both the receiver and its lock-guard are killed, the PC stays on the lock desktop until the next `view` or `lock-recover`. | `pc/udreceiver/src/lock.rs` (`start_guard`, `cmd_guard`, journal recovery) | code-only | major |
 | B-167 | Release builds run debug work: `probeGuestSignatures` runs on every moved guest activity and the engine logs `B1_SERVICE_*` lines on every service call. | `GuestPresentationHost.java` `moveAfterResume`, `B1_SERVICE` patches in `android/engine/fetch-source.sh` | code-only | minor |
 | B-169 | `android/gradlew` is a custom bash script with no `gradlew.bat` and no Gradle wrapper jar, so Windows builds need Git Bash or WSL. | `android/gradlew` | code-only | minor |
-| B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms. Fixed in part by `oprate` (p50 99.3 -> 86.9 ms); the remaining target is drawn>avail ~21 ms (VirtualDisplay composition, no public API shortens it). | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | minor |
+| B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms. Fixed in part by `oprate` (p50 99.3 -> 86.9 ms). C5 (`vdhz`, 90 Hz VirtualDisplay + 90 fps encode) reached a real 90 Hz display but did not move drawn>avail or dispatch>drawn (p50 +2.2 ms); the remaining target is drawn>avail ~21 ms (VirtualDisplay composition, no public API shortens it). | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Desktop.kt` (`createDisplay`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | minor |
