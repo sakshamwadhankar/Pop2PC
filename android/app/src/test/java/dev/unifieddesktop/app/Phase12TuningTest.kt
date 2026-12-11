@@ -95,16 +95,21 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.operatingRateMax)
     }
 
-    /** B-175: the direct-draw proof switch ships OFF and is settable by name. */
+    /** B-175: the direct-draw proof switches ship OFF and are settable by name. */
     @Test
-    fun b175_directdraw_defaults_off_and_is_settable() {
+    fun b175_directdraw_and_compose_default_off_and_are_settable() {
         reset()
         assertFalse(Phase12Tuning.directdraw)
+        assertFalse(Phase12Tuning.composeProbe)
         assertTrue(Phase12Tuning.setFlag("directdraw", true))
         assertTrue(Phase12Tuning.directdraw)
-        assertTrue(Phase12Tuning.describe().contains("directdraw=true"))
+        assertTrue(Phase12Tuning.setFlag("compose", true))
+        assertTrue(Phase12Tuning.composeProbe)
+        assertTrue(Phase12Tuning.describe().contains("directdraw=true compose=true"))
         assertTrue(Phase12Tuning.setFlag("directdraw", false))
+        assertTrue(Phase12Tuning.setFlag("compose", false))
         assertFalse(Phase12Tuning.directdraw)
+        assertFalse(Phase12Tuning.composeProbe)
     }
 
     /** B-173 C5: the vdhz switch ships OFF and is settable by name (`p12:vdhz:0|1`). */

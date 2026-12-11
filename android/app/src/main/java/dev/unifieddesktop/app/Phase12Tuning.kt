@@ -92,6 +92,14 @@ object Phase12Tuning {
     @Volatile var directdraw = false
         private set
 
+    /**
+     * B-175 Q2: Compose an ImageReader surface (a small VirtualDisplay with a Presentation)
+     * into the direct frame. Only used together with [directdraw]. OFF by default;
+     * `p12:compose:0|1`.
+     */
+    @Volatile var composeProbe = false
+        private set
+
     /** Last profile applied, for logs and tests. */
     @Volatile var profile = 0
         private set
@@ -104,6 +112,7 @@ object Phase12Tuning {
         "oprate" -> { operatingRateMax = on; true }
         "vdhz" -> { vdhz90Hz = on; true }
         "directdraw" -> { directdraw = on; true }
+        "compose" -> { composeProbe = on; true }
         else -> false
     }
 
@@ -172,5 +181,5 @@ object Phase12Tuning {
     fun describe(): String =
         "P12TUNING profile=$profile encoder=$lowLatencyEncoder inputFrame=$inputTriggeredFrame " +
             "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")} " +
-            "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw"
+            "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw compose=$composeProbe"
 }

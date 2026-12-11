@@ -176,3 +176,41 @@ class DirectProbeRenderer(
         try { thread.quitSafely() } catch (_: Throwable) {}
     }
 }
+
+/**
+ * B-175 Q2 producer: the animated picture on the small VirtualDisplay whose Surface is an
+ * ImageReader. A moving square gives the composed stream motion; the flash square toggles
+ * on each key so key -> drawn -> image -> composed can be timed.
+ */
+class ComposedProbeView(context: android.content.Context) : View(context) {
+    @Volatile var onFlashDrawn: ((Long) -> Unit)? = null
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val startNs = System.nanoTime()
+    private var flashOn = false
+    private var flashPending = false
+
+    init { setWillNotDraw(false) }
+
+    fun flash() {
+        post { flashOn = !flashOn; flashPending = true; invalidate() }
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val t = (System.nanoTime() - startNs) / 1_000_000.0
+        canvas.drawColor(0xFF203040.toInt())
+        val x = ((t / 8.0) % 700.0).toFloat()
+        paint.color = Color.rgb(90, 200, 255)
+        canvas.drawRect(40f + x, 80f, 160f + x, 200f, paint)
+        paint.color = if (flashOn) Color.WHITE else Color.rgb(60, 60, 70)
+        canvas.drawRect(60f, 250f, 360f, 430f, paint)
+        // Report every key's flash, whether the toggle turned it on or off: the stamp is
+        // what the Q2 chain measures from.
+        if (flashPending) {
+            flashPending = false
+            onFlashDrawn?.invoke(System.nanoTime())
+        }
+        // Continuous motion: the composed stream's fps is measured on this animation.
+        postInvalidateOnAnimation()
+    }
+}

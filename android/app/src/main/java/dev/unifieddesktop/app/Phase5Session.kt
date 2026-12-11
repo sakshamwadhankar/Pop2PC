@@ -1,6 +1,14 @@
 ﻿package dev.unifieddesktop.app
 
+import android.app.Presentation
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.HardwareBuffer
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -61,6 +69,9 @@ class Phase5Session(
         const val MAX_QUEUED_VIDEO = 2
         const val KEYFRAME_REQUEST_MIN_MS = 400L
         const val STATS_INTERVAL_MS = 1000L
+        /** B-175 Q2: the small produced surface composed into the direct frame. */
+        const val COMPOSE_W = 800
+        const val COMPOSE_H = 450
     }
 
     val writer = Phase4Protocol.PriorityWriter(out)
@@ -74,6 +85,21 @@ class Phase5Session(
 
     // B-175 (debug-only proof): direct drawing into the encoder input surface.
     private var directRenderer: DirectProbeRenderer? = null
+    private var composeReader: ImageReader? = null
+    private var composeDisplay: VirtualDisplay? = null
+    private var composePres: Presentation? = null
+    private var composeView: ComposedProbeView? = null
+    private var composeHandler: HandlerThread? = null
+
+    /** B-175 Q2 sub-stage stamps (phone µs) for one key, filled as the frame travels. */
+    private class Q2 {
+        @Volatile var keyUs = 0L
+        @Volatile var prodUs = 0L
+        @Volatile var imgUs = 0L
+        @Volatile var compUs = 0L
+        @Volatile var done = false
+    }
+    private val q2 = AtomicReference<Q2?>(null)
 
     private val dropped = AtomicInteger(0)
     private val sentFrames = AtomicInteger(0)
@@ -179,14 +205,24 @@ class Phase5Session(
                     val p = probe.get()
                     if (p != null && p.tDrawUs == 0L) p.tDrawUs = tUs
                 },
-                onFrameDrawn = { _, _, _ -> },
+                onFrameDrawn = { usedNew, tUs, arrivalUs ->
+                    if (usedNew) {
+                        val q = q2.get()
+                        // Only a draw after the key, from an image that arrived after the
+                        // producer drew the flash, carries this key's flash.
+                        if (q != null && tUs >= q.keyUs && q.prodUs != 0L &&
+                            arrivalUs >= q.prodUs && q.compUs == 0L
+                        ) q.compUs = tUs
+                    }
+                },
             )
             directRenderer = renderer
+            if (Phase12Tuning.composeProbe) startComposeProbe(renderer)
             renderer.start()
             enc.directRedraw = { renderer.requestDraw() }
             Phase5Dispatch.bind(this)
             main.postDelayed({ enc.redrawNow(); enc.requestKeyframe() }, 300)
-            say("P5 direct-draw probe up ${wantedW}x$wantedH encoder=${enc.codecName}")
+            say("P5 direct-draw probe up ${wantedW}x$wantedH encoder=${enc.codecName} compose=${Phase12Tuning.composeProbe}")
             return true
         }
         val st = enc.surfaceTexture
@@ -263,6 +299,83 @@ class Phase5Session(
         return true
     }
 
+    /**
+     * B-175 Q2 (debug only): a second, small VirtualDisplay whose Surface is an ImageReader.
+     * A Presentation on it animates; each new image is wrapped as a hardware Bitmap and
+     * composed into the direct frame by [renderer] as one window.
+     */
+    private fun startComposeProbe(renderer: DirectProbeRenderer) {
+        try {
+            val reader = ImageReader.newInstance(
+                COMPOSE_W, COMPOSE_H, PixelFormat.RGBA_8888, 3,
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE,
+            )
+            composeReader = reader
+            val ht = HandlerThread("p5-compose").also { it.start() }
+            composeHandler = ht
+            reader.setOnImageAvailableListener({ r ->
+                val img = try { r.acquireLatestImage() } catch (t: Throwable) {
+                    Log.w(TAG, "compose acquire failed: $t"); null
+                } ?: return@setOnImageAvailableListener
+                val q = q2.get()
+                val nowUs = System.nanoTime() / 1000
+                if (q != null && q.prodUs != 0L && q.imgUs == 0L && nowUs >= q.prodUs) q.imgUs = nowUs
+                val arrivalUs = nowUs
+                val hb = img.hardwareBuffer
+                val bmp = try {
+                    if (hb != null) Bitmap.wrapHardwareBuffer(hb, null) else null
+                } catch (t: Throwable) {
+                    Log.w(TAG, "compose wrap failed: $t"); null
+                }
+                if (bmp == null) {
+                    try { img.close() } catch (_: Throwable) {}
+                    return@setOnImageAvailableListener
+                }
+                renderer.setOverlay(bmp, img, arrivalUs)
+            }, Handler(ht.looper))
+            val dm = service.getSystemService(DisplayManager::class.java)
+            val vd = dm.createVirtualDisplay(
+                "direct-probe-compose", COMPOSE_W, COMPOSE_H, 160, reader.surface,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+            ) ?: throw RuntimeException("createVirtualDisplay returned null")
+            composeDisplay = vd
+            main.post {
+                try {
+                    val p = Presentation(service, vd.display)
+                    val v = ComposedProbeView(service).also { view ->
+                        view.onFlashDrawn = { ns ->
+                            val q = q2.get()
+                            val t = ns / 1000
+                            if (q != null && t >= q.keyUs && q.prodUs == 0L) q.prodUs = t
+                        }
+                        composeView = view
+                    }
+                    p.setContentView(v)
+                    p.show()
+                    composePres = p
+                    say("P5 direct compose probe up ${COMPOSE_W}x$COMPOSE_H")
+                } catch (t: Throwable) {
+                    say("P5 compose presentation failed ${t.javaClass.simpleName}: ${t.message}")
+                }
+            }
+        } catch (t: Throwable) {
+            say("P5 compose probe failed ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    private fun stopComposeProbe() {
+        main.post { try { composePres?.dismiss() } catch (_: Throwable) {} }
+        composePres = null
+        composeView = null
+        try { composeDisplay?.release() } catch (_: Throwable) {}
+        composeDisplay = null
+        try { composeReader?.close() } catch (_: Throwable) {}
+        composeReader = null
+        composeHandler?.quitSafely()
+        composeHandler = null
+        q2.set(null)
+    }
+
     fun stop(why: String) {
         if (!running.compareAndSet(true, false)) return
         say("P5 stop ($why) ${statsLine()}")
@@ -282,6 +395,7 @@ class Phase5Session(
         }
         directRenderer?.stop()
         directRenderer = null
+        stopComposeProbe()
         val d = desktop
         desktop = null
         val preserveDesktop = why.contains("link lost", ignoreCase = true) ||
@@ -490,6 +604,7 @@ class Phase5Session(
             p.noDrawLogged = true
             say("P5PROBE video seq=$seq with tDrawUs=0 (no flash drawn yet)")
         }
+        if (directRenderer != null) logQ2(encodeDoneNs / 1000, ptsUs)
         if (p != null && !p.done && p.tDrawUs > 0 && ptsUs >= p.tDrawUs) {
             p.availUs = availUs
             p.ptsUs = ptsUs
@@ -515,6 +630,19 @@ class Phase5Session(
         writer.push(Phase4Protocol.Message.create(Phase4Protocol.CH_CONTROL, line.toByteArray()))
         say("P5PROBE lat send seq=$seq tDrawUs=${p.tDrawUs}")
         say("P5 LAT $line")
+    }
+
+    /** B-175 Q2: one line per composed key frame with every sub-stage, all phone µs. */
+    private fun logQ2(tEncUs: Long, ptsUs: Long) {
+        if (composeView == null) return
+        val q = q2.get() ?: return
+        if (q.done || q.compUs == 0L || ptsUs < q.compUs) return
+        q.done = true
+        say(
+            "P5 Q2 key=${q.keyUs} prod=${q.prodUs} img=${q.imgUs} comp=${q.compUs} enc=$tEncUs " +
+                "prod_d=${q.prodUs - q.keyUs} img_d=${q.imgUs - q.prodUs} " +
+                "comp_d=${q.compUs - q.imgUs} enc_d=${tEncUs - q.compUs} total=${tEncUs - q.keyUs}"
+        )
     }
 
     private fun requestKeyframe(why: String) {
@@ -601,6 +729,11 @@ class Phase5Session(
                             // B-175: no view and no display tick. Stamp the dispatch here and
                             // let the renderer draw at once; it sets tDrawUs before syncAndDraw.
                             pr.tDispatchUs = System.nanoTime() / 1000
+                            if (composeView != null) {
+                                val q = Q2().also { it.keyUs = pr.tDispatchUs }
+                                q2.set(q)
+                                composeView?.flash()
+                            }
                             dr.keyDown()
                         } else {
                             main.post {
