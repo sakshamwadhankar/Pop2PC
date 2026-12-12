@@ -74,7 +74,8 @@ class Phase5Session(
         const val COMPOSE_H = 450
     }
 
-    val writer = Phase4Protocol.PriorityWriter(out)
+    // B-178 S1: the chunk cap is read once per session (the p12 flag is set before video-on).
+    val writer = Phase4Protocol.PriorityWriter(out, Phase12Tuning.videoChunkBytes())
     private val main = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
     private val draining = AtomicBoolean(false)

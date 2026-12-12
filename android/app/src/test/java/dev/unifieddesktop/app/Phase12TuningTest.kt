@@ -164,6 +164,25 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.describe().contains("vdhz=false"))
     }
 
+    /** B-178 S1: chunk flags ship OFF and set 16384 or 8192 bytes by name. */
+    @Test
+    fun b178_chunk_flags_default_off_and_are_settable() {
+        reset()
+        assertFalse(Phase12Tuning.sockTrace)
+        assertEquals(Phase4Protocol.MAX_FRAME_PAYLOAD, Phase12Tuning.videoChunkBytes())
+        assertTrue(Phase12Tuning.setFlag("smallchunk", true))
+        assertEquals(16384, Phase12Tuning.videoChunkBytes())
+        assertTrue(Phase12Tuning.setFlag("smallchunk8", true))
+        assertEquals(8192, Phase12Tuning.videoChunkBytes())
+        assertTrue(Phase12Tuning.describe().contains("chunk=8192"))
+        assertTrue(Phase12Tuning.setFlag("smallchunk8", false))
+        assertEquals(Phase4Protocol.MAX_FRAME_PAYLOAD, Phase12Tuning.videoChunkBytes())
+        assertTrue(Phase12Tuning.setFlag("socktrace", true))
+        assertTrue(Phase12Tuning.sockTrace)
+        assertTrue(Phase12Tuning.setFlag("socktrace", false))
+        assertFalse(Phase12Tuning.sockTrace)
+    }
+
     /** B-173 C5: pure helper - 90 fps when the flag is on, the plan's fps otherwise. */
     @Test
     fun b173_encoderFps_follows_the_vdhz_flag() {

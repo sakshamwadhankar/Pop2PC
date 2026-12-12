@@ -238,4 +238,25 @@ class Phase4ProtocolTest {
         }
         assertArrayEquals(data, joined.toByteArray())
     }
+
+    /** B-178 S1: a smaller chunk cap only changes the split, never the bytes. */
+    @Test
+    fun b178ChunkCapSplitsWithoutChangingTheBytes() {
+        val data = ByteArray(50_000) { (it % 253).toByte() }
+        for (cap in intArrayOf(16384, 8192)) {
+            val out = java.io.ByteArrayOutputStream()
+            val w = Phase4Protocol.PriorityWriter(out, cap)
+            w.push(Phase4Protocol.Message.create(P.CH_VIDEO, data))
+            w.emitAll()
+            val frames = Phase4Protocol.Decoder().feed(out.toByteArray())
+            val joined = java.io.ByteArrayOutputStream()
+            for ((i, f) in frames.withIndex()) {
+                assertTrue("chunk $i <= cap", f.payload.size <= cap)
+                assertTrue(f.payload.isNotEmpty())
+                joined.write(f.payload)
+            }
+            assertEquals(frames.size, (data.size + cap - 1) / cap)
+            assertArrayEquals(data, joined.toByteArray())
+        }
+    }
 }

@@ -183,9 +183,28 @@ object Phase4Protocol {
      * under [qLock] (a short critical section) while the socket write happens OUTSIDE it,
      * so a stalled link can never block an encoder/input thread pushing a message.
      */
-    class PriorityWriter<W : java.io.OutputStream>(val out: W) {
+    class PriorityWriter<W : java.io.OutputStream>(
+        val out: W,
+        /**
+         * B-178 S1: bytes per frame. A smaller cap sends a big video frame as more, smaller
+         * TLS writes; the receiver already joins MORE_FOLLOWS chunks, so nothing else changes.
+         */
+        private val chunkCap: Int = MAX_FRAME_PAYLOAD,
+    ) {
         private val queues = HashMap<Byte, ArrayDeque<Message>>()
         private val qLock = Object()
+
+        /** B-178: when the last chunk write finished (µs, nanoTime), 0 before the first. */
+        @Volatile var lastWriteEndUs: Long = 0
+            private set
+
+        /** B-178: how long that last chunk write took (µs). */
+        @Volatile var lastWriteDurUs: Long = 0
+            private set
+
+        /** B-178: bytes of the last chunk written. */
+        @Volatile var lastWriteBytes: Int = 0
+            private set
 
         init { for (ch in CHANNEL_PRIORITY) queues[ch] = ArrayDeque() }
 
@@ -213,7 +232,7 @@ object Phase4Protocol {
                     val q = queues[ch]!!
                     val head = q.peekFirst() ?: continue
                     val start = head.offset
-                    val end = (head.offset + MAX_FRAME_PAYLOAD).coerceAtMost(head.payload.size)
+                    val end = (head.offset + chunkCap).coerceAtMost(head.payload.size)
                     val more = if (end < head.payload.size) FLAG_MORE_FOLLOWS else 0.toByte()
                     val f = encodeFrame(ch, (head.flags.toInt() or more.toInt()).toByte(), head.payload.copyOfRange(start, end))
                     head.offset += end - start
@@ -222,7 +241,15 @@ object Phase4Protocol {
                 }
                 null
             } ?: return null
+            // B-178: stamp the write so the read side can tell whether a key arrived right
+            // after a long video write. Two clock reads per chunk; no log unless the trace
+            // flag is on.
+            val t0 = System.nanoTime()
             out.write(frame)
+            val t1 = System.nanoTime()
+            lastWriteDurUs = (t1 - t0) / 1000
+            lastWriteEndUs = t1 / 1000
+            lastWriteBytes = frame.size
             return frame.size
         }
 

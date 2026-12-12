@@ -144,6 +144,22 @@ object Phase12Tuning {
     @Volatile var inflight2 = false
         private set
 
+    /**
+     * B-178 S1: cap one outgoing frame at this many bytes (the receiver joins MORE_FOLLOWS
+     * chunks). 0 means MAX_FRAME_PAYLOAD (65536). OFF by default; `p12:smallchunk:0|1`
+     * sets 16384 and `p12:smallchunk8:0|1` sets 8192.
+     */
+    @Volatile var chunkBytes = 0
+        private set
+
+    /** B-178 diagnostic: log one line per socket read with the time since the last write. */
+    @Volatile var sockTrace = false
+        private set
+
+    /** B-178: the chunk cap the writer uses; MAX_FRAME_PAYLOAD when no flag is on. */
+    fun videoChunkBytes(): Int =
+        if (chunkBytes in 1024..Phase4Protocol.MAX_FRAME_PAYLOAD) chunkBytes else Phase4Protocol.MAX_FRAME_PAYLOAD
+
     /** B-177 Part 2: how many submitted frames may wait for encoder output; 0 = no limit. */
     fun inflightLimit(): Int = when {
         inflight2 -> 2
@@ -172,6 +188,9 @@ object Phase12Tuning {
         "smallenc" -> { smallEncode = on; true }
         "inflight1" -> { inflight1 = on; true }
         "inflight2" -> { inflight2 = on; true }
+        "smallchunk" -> { chunkBytes = if (on) 16384 else 0; true }
+        "smallchunk8" -> { chunkBytes = if (on) 8192 else 0; true }
+        "socktrace" -> { sockTrace = on; true }
         else -> false
     }
 
@@ -242,5 +261,5 @@ object Phase12Tuning {
             "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")} " +
             "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw compose=$composeProbe coalesce=$composeCoalesce pace=$composePace " +
             "lowlat=$encLowLatencyKeys prio=$encPriority slice1=$sliceOne smallenc=$smallEncode " +
-            "inflight=${inflightLimit()}"
+            "inflight=${inflightLimit()} chunk=${videoChunkBytes()} socktrace=$sockTrace"
 }

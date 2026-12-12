@@ -761,7 +761,9 @@ class Phase4LinkService : Service() {
         val pinned = Phase4Crypto.trustedList(applicationContext)
         say(
             "TLS_UP role=server peer-fpr=${clientFpr.take(16)} pins=${pinned.size}" +
-                " proto=${session.protocol} cipher=${session.cipherSuite.take(20)}"
+                " proto=${session.protocol} cipher=${session.cipherSuite.take(20)}" +
+                // B-178: which SSLSocket implementation really reads and writes this link.
+                " sock=${sock.javaClass.name}"
         )
         // Mutable: a user Yes in THIS session flips it, so the same session can then
         // pass data channels through the gate (manager review 2026-10-18).
@@ -879,6 +881,16 @@ class Phase4LinkService : Service() {
                     readUs = System.nanoTime() / 1000
                     live.lastInboundMs = SystemClock.elapsedRealtime()
                     if (n < 0) break
+                    // B-178: did this read return right after a (long) video write? Both
+                    // stamps are phone nanoTime, so the gap is exact. Debug flag only.
+                    if (Phase12Tuning.sockTrace) {
+                        val w = p5.writer
+                        val since = if (w.lastWriteEndUs > 0) readUs - w.lastWriteEndUs else -1
+                        say(
+                            "P5PROBE read n=$n sincewrite_us=$since" +
+                                " writedur_us=${w.lastWriteDurUs} writebytes=${w.lastWriteBytes}"
+                        )
+                    }
                 } catch (st: SocketTimeoutException) {
                     // tick: apply a pending pairing decision even if the PC sends nothing
                     val p = decisionPending
