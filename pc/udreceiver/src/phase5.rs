@@ -454,20 +454,45 @@ impl ClockSample {
 }
 
 /// Keep the sample with the smallest RTT (ALGORITHMS: minimum-RTT sample wins).
+///
+/// B-177 Part 1: it also keeps the range of every offset it saw. If that spread is several
+/// milliseconds, one fixed offset cannot be trusted to split a one-way delay, and `pc>phone`
+/// carries the offset error with it.
 #[derive(Default)]
 pub struct ClockSync {
     best: Option<ClockSample>,
+    lo: f64,
+    hi: f64,
+    n: usize,
 }
 
 impl ClockSync {
     pub fn new() -> Self {
-        Self { best: None }
+        Self { best: None, lo: 0.0, hi: 0.0, n: 0 }
     }
 
     pub fn offer(&mut self, s: ClockSample) {
+        let o = s.offset_us();
+        if self.n == 0 {
+            self.lo = o;
+            self.hi = o;
+        } else {
+            self.lo = self.lo.min(o);
+            self.hi = self.hi.max(o);
+        }
+        self.n += 1;
         match self.best {
             Some(b) if b.rtt_us() <= s.rtt_us() => {}
             _ => self.best = Some(s),
+        }
+    }
+
+    /// B-177: (lowest offset, highest offset, spread, sample count) over every offer.
+    pub fn offset_range_us(&self) -> Option<(f64, f64, f64, usize)> {
+        if self.n == 0 {
+            None
+        } else {
+            Some((self.lo, self.hi, self.hi - self.lo, self.n))
         }
     }
 

@@ -272,6 +272,12 @@ pub struct ViewOptions {
     /// B-176 Part 3: a dedicated thread writes input the moment it is queued. The TLS
     /// stream is behind one mutex, so two threads never write it at the same time.
     pub fast_input: bool,
+    /// B-177 Part 1: log each key's wait between its PC stamp and its write, and send a
+    /// clock-sync request next to it. Log only; no change to what the phone receives.
+    pub input_stamp: bool,
+    /// B-177 Part 1: how long the pipeline waits for the next inbound chunk before it flushes
+    /// queued input, in ms. 5 is the shipped value; a smaller tick lets input out sooner.
+    pub tick_ms: u64,
     /// `--type-test <N>`: after video is up, type N keys 400 ms apart, print one LATSUMMARY
     /// line and exit through the normal path. 0 = off (the normal view).
     pub type_test: u32,
@@ -305,10 +311,10 @@ pub fn run(
     // (B-067, B-072). A reader thread does blocking socket reads and the TLS state machine
     // reads its bytes from the channel; this tick only bounds how long the loop waits for
     // the next chunk before flushing input. A real frame still arrives as Ok(n).
-    session
-        .tls
-        .get_mut()
-        .set_tick(Some(std::time::Duration::from_millis(5)));
+    println!(
+        "[{TAG}] read tick {} ms (input flushes at least this often)",
+        opts.tick_ms.max(1)
+    );
 
     let shared = Shared::new(opts.x, opts.y, opts.w, opts.h);
     SHARED.set(shared.clone()).map_err(|_| "view already running")?;
@@ -366,6 +372,8 @@ pub fn run(
     let (soft, secs, freeze) = (opts.soft, opts.seconds, opts.freeze_video_after);
     let no_vsync = opts.no_vsync;
     let opts_fast_input = opts.fast_input;
+    let opts_input_stamp = opts.input_stamp;
+    let opts_tick_ms = opts.tick_ms.max(1);
     let reconnect_addr = addr.to_string();
     let reconnect_identity = identity.clone();
     let pipeline = std::thread::Builder::new()
@@ -373,13 +381,17 @@ pub fn run(
         .spawn(move || {
             let mut tls: Option<crate::session::TlsStream> = Some(session.tls);
             let fast = opts_fast_input;
+            let stamp_keys = opts_input_stamp;
+            let tick_ms = opts_tick_ms;
             let r = loop {
                 let stream = match tls.take() {
                     Some(s) => s,
                     None => break Err("no TLS stream for the next pipeline turn".to_string()),
                 };
                 let shared_tls = std::sync::Arc::new(std::sync::Mutex::new(stream));
-                let result = pipeline_loop(&shared_tls, fast, &sh, soft, secs, freeze, no_vsync);
+                let result = pipeline_loop(
+                    &shared_tls, fast, stamp_keys, tick_ms, &sh, soft, secs, freeze, no_vsync,
+                );
                 tls = std::sync::Arc::into_inner(shared_tls).map(|m| {
                     m.into_inner().unwrap_or_else(|p| p.into_inner())
                 });
@@ -1024,12 +1036,20 @@ fn lock_tls<'a>(
 fn pipeline_loop(
     tls: &std::sync::Arc<std::sync::Mutex<crate::session::TlsStream>>,
     fast_input: bool,
+    input_stamp: bool,
+    tick_ms: u64,
     shared: &Arc<Shared>,
     force_soft: bool,
     seconds: u64,
     freeze_video_after: u64,
     no_vsync: bool,
 ) -> Result<(), String> {
+    // B-177 Part 1: the tick bounds how long a queued key waits for the blocking read to
+    // return, because the pipeline can only write input between reads.
+    {
+        let mut g = lock_tls(tls)?;
+        g.sock.set_tick(Some(Duration::from_millis(tick_ms)));
+    }
     let read_socket = {
         let g = lock_tls(tls)?;
         g.sock
@@ -1117,6 +1137,11 @@ fn pipeline_loop(
                         }
                         std::mem::take(&mut *g)
                     };
+                    // B-177 Part 1: in fast mode the pipeline never calls flush_input, so this
+                    // is the only place the key's write wait can be measured.
+                    if input_stamp {
+                        note_input_wait(&events, -1, 0.0, "fast");
+                    }
                     let payload = phase5::pack_input_events(&events);
                     let mut g = match t.lock() {
                         Ok(g) => g,
@@ -1179,7 +1204,7 @@ fn pipeline_loop(
         // ---- outgoing: input, control, clock, keep-alive (all through the priority writer)
         if !fast_input {
             let mut g = lock_tls(tls)?;
-            flush_input(&mut *g, shared)?;
+            flush_input(&mut *g, shared, &clock, input_stamp)?;
             flush_clip(&mut *g, shared)?;
             service_files(&mut *g, shared, &mut file_out, &mut next_file_id)?;
             media.drain_cam(&mut *g)?;
@@ -1283,7 +1308,7 @@ fn pipeline_loop(
             }
             if !fast_input {
                 let mut g = lock_tls(tls)?;
-                flush_input(&mut *g, shared)?;
+                flush_input(&mut *g, shared, &clock, input_stamp)?;
                 flush_clip(&mut *g, shared)?;
                 service_files(&mut *g, shared, &mut file_out, &mut next_file_id)?;
                 media.drain_cam(&mut *g)?;
@@ -1597,15 +1622,64 @@ fn service_files<W: std::io::Write>(
     Ok(())
 }
 
-fn flush_input<W: std::io::Write>(tls: &mut W, shared: &Shared) -> Result<(), String> {
+/// B-177 Part 1: record the largest key wait in [events] (t_pc -> now) for the summary.
+fn note_input_wait(events: &[InputEvent], rtt_us: i64, off: f64, who: &str) {
+    let now = now_us64();
+    let mut keys = 0u32;
+    let mut max_wait = 0.0f64;
+    for e in events {
+        if let InputEvent::Key { t_pc_us, down: true, .. } = e {
+            let t = nearest_epoch(*t_pc_us as i64, now);
+            let w = ((now - t) as f64) / 1000.0;
+            keys += 1;
+            if w > max_wait {
+                max_wait = w;
+            }
+        }
+    }
+    if keys == 0 {
+        return;
+    }
+    if let Ok(mut v) = INPUT_WAITS.lock() {
+        v.push(max_wait);
+    }
+    println!(
+        "[{TAG}] INPUTWAIT keys={keys} wait={max_wait:.1}ms rtt={rtt_us} off={off:.0} via={who}"
+    );
+}
+
+fn flush_input<W: std::io::Write>(
+    tls: &mut W,
+    shared: &Shared,
+    clock: &phase5::ClockSync,
+    stamp: bool,
+) -> Result<(), String> {
     let events = shared.drain_events();
     if events.is_empty() {
         return Ok(());
+    }
+    // B-177 Part 1: a key's `t_pc` is taken in the window proc. The gap to this write is
+    // PC-side time that `pc>phone` includes and the clock RTT does not.
+    if stamp {
+        note_input_wait(
+            &events,
+            clock.best_rtt_us().unwrap_or(-1),
+            clock.offset_us().unwrap_or(0.0),
+            "pipeline",
+        );
     }
     let payload = phase5::pack_input_events(&events);
     let mut w = PriorityWriter::new(tls);
     w.push(Message::new(CH_INPUT, payload).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
+    // B-177 Part 1: one clock sample next to the key, so the offset in use is fresh.
+    if stamp {
+        let t = now_us64();
+        let _ = w.push(
+            Message::new(CH_CONTROL, format!("csq {t}").into_bytes())
+                .map_err(|e| e.to_string())?,
+        );
+    }
     w.emit_all().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1778,8 +1852,14 @@ fn handle_control(whole: &[u8], clock: &mut phase5::ClockSync) {
                 // rtt is measured PC-send -> PC-receive and the offset is RFC-5905 shaped.
                 clock.offer(phase5::ClockSample { t1, t2: t3, t3, t4 });
                 if let Some(off) = clock.offset_us() {
+                    let spread = match clock.offset_range_us() {
+                        Some((lo, hi, sp, n)) => {
+                            format!(", offset min={lo:.0} max={hi:.0} spread={sp:.0} us n={n}")
+                        }
+                        None => String::new(),
+                    };
                     println!(
-                        "[{TAG}] clock: phone-pc={off:.0} us (rtt {} us)",
+                        "[{TAG}] clock: phone-pc={off:.0} us (rtt {} us{spread})",
                         clock.best_rtt_us().unwrap_or(-1)
                     );
                 }
@@ -1801,6 +1881,10 @@ fn nearest_epoch(v: i64, now: i64) -> i64 {
 /// Every completed LATSTAGE of the current run, for `--type-test`. Cleared when the test
 /// starts so a summary never mixes two runs.
 static LAT_RECORDS: Mutex<Vec<LatRecord>> = Mutex::new(Vec::new());
+
+/// B-177 Part 1: how long each typed key waited between its PC stamp and its write, in ms.
+/// Filled only by `--input-stamp`; printed with the type test's summary.
+static INPUT_WAITS: Mutex<Vec<f64>> = Mutex::new(Vec::new());
 
 /// One LATSTAGE in milliseconds, kept so the type test can compute percentiles.
 ///
@@ -2034,6 +2118,15 @@ fn print_lat_summary(sent: u32, recs: &[LatRecord]) {
         stage("pc_rx>presented", |r| r.rx_presented),
         split,
     );
+    // B-177 Part 1: the PC-side part of `pc>phone`, measured with `--input-stamp`.
+    let waits: Vec<f64> = INPUT_WAITS.lock().map(|v| v.clone()).unwrap_or_default();
+    if !waits.is_empty() {
+        let w = summarize(&waits);
+        println!(
+            "[{TAG}] INPUTWAITSUMMARY n={} p50={:.1} p90={:.1} max={:.1}",
+            w.n, w.p50, w.p90, w.max
+        );
+    }
 }
 
 /// One `a` key down or up into whichever window has the foreground (SendInput goes to the
@@ -2089,6 +2182,9 @@ fn spawn_type_test(hwnd: HWND, shared: &Arc<Shared>, count: u32) -> std::thread:
             }
             // Only this run's reports count.
             if let Ok(mut v) = LAT_RECORDS.lock() {
+                v.clear();
+            }
+            if let Ok(mut v) = INPUT_WAITS.lock() {
                 v.clear();
             }
             focus_window(hwnd);
@@ -3200,7 +3296,7 @@ mod tests {
             shared.push(e.clone());
         }
         let mut wire = Vec::new();
-        flush_input(&mut wire, &shared).unwrap();
+        flush_input(&mut wire, &shared, &phase5::ClockSync::new(), false).unwrap();
         assert!(!wire.is_empty());
         assert!(shared.drain_events().is_empty(), "flush must consume the queue");
 

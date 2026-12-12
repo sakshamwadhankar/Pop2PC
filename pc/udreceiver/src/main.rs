@@ -237,6 +237,8 @@ fn print_usage() {
          full-screen desktop\n  \
          \x20        [--type-test <n>] type n keys 400 ms apart, print LATSUMMARY, exit\n  \
          \x20        [--fast-input] send input from its own thread (B-176)\n  \
+        [--input-stamp] log each key's write wait and sync the clock next to it (B-177)\n  \
+        [--tick-ms <n>] pipeline read tick in ms; lower means input leaves sooner (B-177)\n  \
          \x20        (Exit button on the locked desktop; Esc closes desktop menus, F11 windowed)\n  \
          udreceiver lock-status                          input desktop, lock state, journal, hook counters\n  \
          udreceiver lock-exit                            signal a running lock to exit (named event)\n  \
@@ -439,6 +441,10 @@ fn cmd_view(rest: &[String]) -> ExitCode {
     // B-176 Part 3: send key/click events from a dedicated thread instead of waiting for
     // the pipeline's next turn. Default OFF.
     let fast_input = rest.iter().any(|a| a == "--fast-input");
+    // B-177 Part 1: log how long each key waited before it was written, and take a clock
+    // sample next to it, so `pc>phone` can be split against the link round trip.
+    let input_stamp = rest.iter().any(|a| a == "--input-stamp");
+    let tick_ms: u64 = flag(rest, "--tick-ms", "5").parse().unwrap_or(5).max(1);
     let x: i32 = flag(rest, "--x", "0").parse().unwrap_or(0);
     let y: i32 = flag(rest, "--y", "0").parse().unwrap_or(0);
     let w: i32 = flag(rest, "--w", "0").parse().unwrap_or(0);
@@ -473,6 +479,8 @@ fn cmd_view(rest: &[String]) -> ExitCode {
         policies,
         no_vsync,
         fast_input,
+        input_stamp,
+        tick_ms,
         type_test,
     };
     match view::run(&addr, &opts, &id, &store) {
