@@ -134,6 +134,24 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.describe().contains("coalesce=true"))
     }
 
+    /** B-177: the in-flight limiter switches ship OFF, are named, and 2 wins over 1. */
+    @Test
+    fun b177_inflight_switches_default_and_are_settable() {
+        reset()
+        assertFalse(Phase12Tuning.inflight1)
+        assertFalse(Phase12Tuning.inflight2)
+        assertEquals(0, Phase12Tuning.inflightLimit())
+        assertTrue(Phase12Tuning.setFlag("inflight1", true))
+        assertEquals(1, Phase12Tuning.inflightLimit())
+        assertTrue(Phase12Tuning.setFlag("inflight2", true))
+        assertEquals(2, Phase12Tuning.inflightLimit())
+        assertTrue(Phase12Tuning.describe().contains("inflight=2"))
+        assertTrue(Phase12Tuning.setFlag("inflight2", false))
+        assertEquals(1, Phase12Tuning.inflightLimit())
+        assertTrue(Phase12Tuning.setFlag("inflight1", false))
+        assertEquals(0, Phase12Tuning.inflightLimit())
+    }
+
     /** B-173 C5: the vdhz switch ships OFF and is settable by name (`p12:vdhz:0|1`). */
     @Test
     fun b173_vdhz_defaults_off_and_is_settably_named() {

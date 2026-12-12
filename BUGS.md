@@ -125,6 +125,27 @@ input order kept; the pipeline stops draining input in this mode): p50 A 57.3/61
 vs B 57.7/57.0/58.5 (57.7), +0.4 ms; pc>phone 12.9 -> 12.1 ms, under the bar. No gain, so the
 flag stays OFF; the PC-side queue was not the bottleneck on this path.
 
+B-177 (2026-12-12, phone 2c0f6edc, USB tethering, direct mode, 50 keys per run). Part 1, why
+pc>phone reads 10-12 ms: `--input-stamp` logs each key from its window-proc stamp to the TLS
+write. Default run: pc>phone 9.4 ms, INPUTWAIT p50 6.8 / p90 12.8 / max 16.1, clock rtt
+4309 us (RTT/2 ~2.15), offset range 120,239 us over 114+ samples, phone read-return hop p50
+198 us. With `--tick-ms 1` (5 ms pipeline read tick -> 1 ms) INPUTWAIT p50 9.3, pc>phone
+11.8. With `--tick-ms 1 --fast-input` INPUTWAIT 0.0 (max 0.1) but pc>phone only fell to 10.6,
+and the phone's own loop after the read is ~0.2 ms. So it is not clock sync (the min-RTT
+sample is used) and not mostly the PC loop: about 2-3 ms is PC-side pipeline scheduling, the
+rest waits before the phone's `input.read` returns, behind the phone's own video writes. Fix
+kept as an opt-in flag pair: A/B interleaved, 3 pairs: A 58.7/58.2/56.9 (median 58.2) vs B
+53.8/54.9/57.2 (54.9), -3.3 ms p50; pc>phone 11.8 -> 9.4; drawn>encoded 35.3 -> 34.1.
+Part 2, frames waiting in the encoder for composed windows (`directdraw:1,compose:1`): A
+61.7/63.0/59.9 (61.7) vs B (`inflight1:1`) 54.7/56.0/56.3 (56.0), -5.7 ms p50; drawn>encoded
+45.0 -> 33.0. Cost: composed stream 62.6-64.1 fps and 0 skipped images -> 32-37 fps with ~45 %
+of images skipped (e.g. 567/686), so it stays a debug flag, OFF. `inflight2` was not needed.
+Part 3, encoder keys in direct mode, 3 interleaved pairs each (A = first, B = second):
+`lowlat:0` vs `1` 56.7 vs 56.5 (-0.2, drawn>encoded 34.0 -> 34.2); `prio:0` vs `1` 56.4 vs
+55.5 (-0.9, drawn>encoded 32.7 -> 35.0; pair 3 dropped for packet loss, n=48/32); `slice1:1`
+vs `0` 53.9 vs 54.9 (+1.0, drawn>encoded 33.3 -> 30.6). All three are under the 3 ms bar, so
+no default changes: `lowlat` and `prio` stay ON, `slice1` stays OFF.
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -152,4 +173,5 @@ flag stays OFF; the PC-side queue was not the bottleneck on this path.
 | B-167 | Release builds run debug work: `probeGuestSignatures` runs on every moved guest activity and the engine logs `B1_SERVICE_*` lines on every service call. | `GuestPresentationHost.java` `moveAfterResume`, `B1_SERVICE` patches in `android/engine/fetch-source.sh` | code-only | minor |
 | B-169 | `android/gradlew` is a custom bash script with no `gradlew.bat` and no Gradle wrapper jar, so Windows builds need Git Bash or WSL. | `android/gradlew` | code-only | minor |
 | B-175 | Direct-draw proof (debug, `directdraw` OFF): drawing with HardwareRenderer into the encoder input surface cuts typing p50 79.9 -> 54.0 ms (dispatch>drawn 12.3 -> 1.6, drawn>encoded 43.7 -> 32.1). A composed ImageReader surface works but adds ~47 ms image->encoded (key->encoded 57.2 ms, composed stream 62-64 fps, +9.8 MB PSS); follow-up: the draw/fence is only 1.5 ms, encoder queue drain is ~48 ms, coalescing -0.7 ms (OFF), 30 fps pacing loses 6.4 ms (OFF), 1600x900 -2.6 ms p50 / -12 ms p95 (flag OFF), PC `--fast-input` +0.4 ms (OFF). | `android/app/.../DirectProbe.kt` (`DirectProbeRenderer`, `ComposedProbeView`), `Phase5Encoder.kt` (`directMode`), `Phase5Session.kt` (`enableVideo`, `startComposeProbe`, `logQ2`), `Phase12Tuning.kt` | phone | minor |
+| B-177 | pc>phone (10-12 ms) is not a clock-sync error: about 2-3 ms is the PC pipeline read tick and the rest waits before the phone's input read returns, behind the phone's video writes. `--tick-ms 1 --fast-input` gains 3.3 ms p50 (58.2 -> 54.9) and `inflight1` in direct+compose mode gains 5.7 ms (61.7 -> 56.0, drawn>encoded 45.0 -> 33.0) but drops composed fps to 32-37 and skips ~45 % of animation frames, so it stays OFF. The three encoder-key A/Bs (`lowlat`, `prio`, `slice1`) each moved p50 by less than 1.1 ms; defaults unchanged. | `pc/udreceiver/src/view.rs` (`pipeline_loop`, `flush_input`, `INPUTWAITSUMMARY`), `pc/udreceiver/src/phase5.rs` (`offset_range_us`), `android/app/.../DirectProbe.kt` (`inflight`, `onEncoderOutput`, `scheduleInflightGuard`), `Phase12Tuning.kt` (`inflightLimit`) | phone | minor |
 | B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms. Fixed in part by `oprate` (p50 99.3 -> 86.9 ms). C5 (`vdhz`, 90 Hz VirtualDisplay + 90 fps encode) reached a real 90 Hz display but did not move drawn>avail or dispatch>drawn (p50 +2.2 ms); the remaining target is drawn>avail ~21 ms (VirtualDisplay composition, no public API shortens it). | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Desktop.kt` (`createDisplay`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | minor |

@@ -870,8 +870,13 @@ class Phase4LinkService : Service() {
         try {
             while (running.get()) {
                 val n: Int
+                // B-177 Part 1: stamp the moment the read returned, before the frame decoder.
+                // The difference to onInputMessage is the phone's own loop cost; the rest of
+                // pc>phone is the wait for this read to return.
+                var readUs = 0L
                 try {
                     n = input.read(buf)
+                    readUs = System.nanoTime() / 1000
                     live.lastInboundMs = SystemClock.elapsedRealtime()
                     if (n < 0) break
                 } catch (st: SocketTimeoutException) {
@@ -957,8 +962,9 @@ class Phase4LinkService : Service() {
                             )
                         }
                         m.channel == Phase4Protocol.CH_INPUT && m.payload.isNotEmpty() -> {
-                            // Phase 5: mouse + keyboard from the PC
-                            p5.onInputMessage(m.payload)
+                            // Phase 5: mouse + keyboard from the PC. B-177: readUs is the
+                            // socket-read stamp, the true arrival time of this batch.
+                            p5.onInputMessage(m.payload, readUs)
                         }
                         m.channel == Phase4Protocol.CH_CONTROL && m.payload.isNotEmpty() -> {
                             // Phase 5: need-keyframe / clock sync / release-all. B-115: a

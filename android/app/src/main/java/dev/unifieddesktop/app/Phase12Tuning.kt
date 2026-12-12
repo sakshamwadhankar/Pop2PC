@@ -131,6 +131,26 @@ object Phase12Tuning {
     @Volatile var smallEncode = false
         private set
 
+    /**
+     * B-177 Part 2: in direct+compose mode, skip an animation frame while 1 frame is still in
+     * the encoder (no output yet); keep only the newest image and draw it when the in-flight
+     * frame comes out. A key/click frame is always drawn. OFF by default;
+     * `p12:inflight1:0|1`.
+     */
+    @Volatile var inflight1 = false
+        private set
+
+    /** B-177 Part 2: the same limit with 2 frames in flight. OFF by default; `p12:inflight2`. */
+    @Volatile var inflight2 = false
+        private set
+
+    /** B-177 Part 2: how many submitted frames may wait for encoder output; 0 = no limit. */
+    fun inflightLimit(): Int = when {
+        inflight2 -> 2
+        inflight1 -> 1
+        else -> 0
+    }
+
     /** Last profile applied, for logs and tests. */
     @Volatile var profile = 0
         private set
@@ -150,6 +170,8 @@ object Phase12Tuning {
         "prio" -> { encPriority = on; true }
         "slice1" -> { sliceOne = on; true }
         "smallenc" -> { smallEncode = on; true }
+        "inflight1" -> { inflight1 = on; true }
+        "inflight2" -> { inflight2 = on; true }
         else -> false
     }
 
@@ -219,5 +241,6 @@ object Phase12Tuning {
         "P12TUNING profile=$profile encoder=$lowLatencyEncoder inputFrame=$inputTriggeredFrame " +
             "nodelay=$tcpNoDelay slices=$sliceRows redrawMs=${redrawDelaysMs().joinToString(",")} " +
             "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw compose=$composeProbe coalesce=$composeCoalesce pace=$composePace " +
-            "lowlat=$encLowLatencyKeys prio=$encPriority slice1=$sliceOne smallenc=$smallEncode"
+            "lowlat=$encLowLatencyKeys prio=$encPriority slice1=$sliceOne smallenc=$smallEncode " +
+            "inflight=${inflightLimit()}"
 }

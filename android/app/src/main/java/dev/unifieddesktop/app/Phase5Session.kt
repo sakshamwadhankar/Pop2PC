@@ -581,6 +581,8 @@ class Phase5Session(
         availUs: Long,
     ) {
         if (!running.get()) return
+        // B-177 Part 2: one encoder output frees an in-flight slot for the compose limiter.
+        directRenderer?.onEncoderOutput()
         val isKey = (flags.toInt() and Phase5Protocol.VFLAG_KEYFRAME.toInt()) != 0
         if (isKey) keyframeWatchdog.keyframeSeen()
         if (dropping) {
@@ -694,8 +696,14 @@ class Phase5Session(
 
     // ---------------------------------------------------------------- input in
 
-    fun onInputMessage(payload: ByteArray) {
-        val tRecvUs = System.nanoTime() / 1000
+    fun onInputMessage(payload: ByteArray, wireUs: Long = 0L) {
+        val nowUs = System.nanoTime() / 1000
+        // B-177 Part 1: `recv` is the socket-read time when the caller has it, so pc>phone
+        // ends at the wire, not after the phone's own loop. The gap is logged per key.
+        val tRecvUs = if (wireUs > 0L) wireUs else nowUs
+        if (wireUs > 0L && BuildConfig.DEBUG) {
+            say("P5PROBE readhop_us=${nowUs - wireUs}")
+        }
         val events = try {
             Phase5Protocol.parseInputEvents(payload)
         } catch (t: Throwable) {

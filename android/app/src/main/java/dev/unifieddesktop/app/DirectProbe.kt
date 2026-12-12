@@ -46,6 +46,8 @@ class DirectProbeRenderer(
         const val KEEPALIVE_MS = 1000L
         /** B-176: image-driven compose draws at ~30 fps. */
         const val COMPOSE_PACE_US = 33_000L
+        /** B-177: never hold a pending image longer than this, even with no encoder output. */
+        const val INFLIGHT_STUCK_US = 120_000L
     }
 
     private val thread = HandlerThread("p5-direct").also { it.start() }
@@ -74,6 +76,15 @@ class DirectProbeRenderer(
     private var pacedPending = false
     private var paceScheduled = false
     private var lastDrawEndUs = 0L
+    /** B-177: submitted frames with no encoder output yet. Renderer thread only. */
+    private var inflight = 0
+    /** B-177: a draw is already scheduled for a stuck in-flight frame. Renderer thread only. */
+    private var inflightGuardScheduled = false
+    /** B-177: composed-stream counters for the A/B report. Renderer thread only. */
+    private var imageDraws = 0
+    private var imageSkips = 0
+    private var statWindowStartUs = 0L
+    private var statWindowDraws = 0
     /** Image shown in the last frame; closed when a newer one replaces it. */
     private var shown: Pair<Bitmap, Image>? = null
     private val overlayDst = RectF(1000f, 540f, 1800f, 990f)
@@ -119,9 +130,22 @@ class DirectProbeRenderer(
      * frame that used it is drawn, never before.
      */
     fun setOverlay(bitmap: Bitmap, image: Image, arrivalUs: Long) = handler.post {
+        // B-177: only the newest image matters. Replacing an undrawn one is a dropped frame.
+        if (pending != null) imageSkips++
         pending?.second?.let { closeQuietly(it) }
         pending = bitmap to image
         pendingArrivalUs = arrivalUs
+        // B-177: limit the frames waiting in the encoder. A non-urgent (animation) frame is
+        // skipped while the limit is reached; the newest image is drawn when one comes out.
+        val limit = Phase12Tuning.inflightLimit()
+        if (limit > 0) {
+            if (inflight < limit) {
+                draw(notifyProbe = false)
+            } else {
+                scheduleInflightGuard()
+            }
+            return@post
+        }
         // B-176: pace the animated compose stream, so the encoder input queue is not
         // always full and a key's frame does not wait behind several animation frames.
         if (Phase12Tuning.composePace) {
@@ -140,6 +164,23 @@ class DirectProbeRenderer(
         } else {
             draw(notifyProbe = false)
         }
+    }
+
+    /** B-177: if no encoder output arrives, draw the pending image after a bounded wait. */
+    private fun scheduleInflightGuard() {
+        if (inflightGuardScheduled) return
+        inflightGuardScheduled = true
+        handler.postDelayed({
+            inflightGuardScheduled = false
+            if (pending != null) draw(notifyProbe = false)
+        }, INFLIGHT_STUCK_US / 1000 + 1)
+    }
+
+    /** B-177: one encoder output for a submitted frame. Called from the session thread. */
+    fun onEncoderOutput() = handler.post {
+        if (inflight > 0) inflight--
+        val limit = Phase12Tuning.inflightLimit()
+        if (limit > 0 && pending != null && inflight < limit) draw(notifyProbe = false)
     }
 
     private fun schedulePacedDraw() {
@@ -203,6 +244,10 @@ class DirectProbeRenderer(
             req.syncAndDraw()
             val syncDone = System.nanoTime() / 1000
             lastDrawEndUs = syncDone
+            // B-177: this frame is now submitted and has no encoder output yet.
+            inflight++
+            if (usedNew) imageDraws++
+            logInflightStats(syncDone)
             if (usedNew) {
                 shown?.second?.let { closeQuietly(it) }
                 shown = pending
@@ -213,6 +258,22 @@ class DirectProbeRenderer(
         } catch (t: Throwable) {
             Log.e(TAG, "direct draw failed", t)
         }
+    }
+
+    /** B-177: one line per second during the A/B: composed fps, image draws, skipped images. */
+    private fun logInflightStats(nowUs: Long) {
+        if (statWindowStartUs == 0L) { statWindowStartUs = nowUs; statWindowDraws = 0; return }
+        statWindowDraws++
+        val dt = nowUs - statWindowStartUs
+        if (dt < 1_000_000L) return
+        val fps = statWindowDraws * 1_000_000.0 / dt
+        Log.i(
+            TAG,
+            "DIRECTSTAT limit=${Phase12Tuning.inflightLimit()} inflight=$inflight " +
+                "imageDraws=$imageDraws skipped=$imageSkips composedFps=${String.format("%.1f", fps)}"
+        )
+        statWindowStartUs = nowUs
+        statWindowDraws = 0
     }
 
     fun stop() {
