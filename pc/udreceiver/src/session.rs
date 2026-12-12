@@ -160,12 +160,23 @@ impl ChunkReader {
 pub struct ChanStream {
     raw: TcpStream,
     reader: ChunkReader,
+    signal: std::sync::Arc<DataSignal>,
 }
 
 impl ChanStream {
     fn new(raw: TcpStream) -> std::io::Result<Self> {
-        let reader = ChunkReader::new(spawn_reader(&raw)?);
-        Ok(Self { raw, reader })
+        let signal = DataSignal::new();
+        let reader = ChunkReader::new(spawn_reader(&raw, signal.clone())?);
+        Ok(Self {
+            raw,
+            reader,
+            signal,
+        })
+    }
+
+    /// B-179: the cross-thread wake for arriving bytes (safe to hold without the TLS lock).
+    pub fn signal(&self) -> std::sync::Arc<DataSignal> {
+        self.signal.clone()
     }
 
     pub fn set_tick(&mut self, tick: Option<Duration>) {
@@ -212,7 +223,49 @@ impl Drop for ChanStream {
     }
 }
 
-fn spawn_reader(raw: &TcpStream) -> std::io::Result<Receiver<WireChunk>> {
+/// B-179: a wake-up for arriving socket bytes that does NOT need the TLS mutex. The reader
+/// thread bumps it after every delivery, so the pipeline can sleep on it while the input
+/// sender holds the TLS lock, instead of polling with a 1 ms read.
+pub struct DataSignal {
+    seq: std::sync::Mutex<u64>,
+    cond: std::sync::Condvar,
+}
+
+impl DataSignal {
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            seq: std::sync::Mutex::new(0),
+            cond: std::sync::Condvar::new(),
+        })
+    }
+
+    /// The current counter; pass it to [wait_change] to wait for anything newer.
+    pub fn seq(&self) -> u64 {
+        *self.seq.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn bump(&self) {
+        let mut s = self.seq.lock().unwrap_or_else(|p| p.into_inner());
+        *s = s.wrapping_add(1);
+        self.cond.notify_all();
+    }
+
+    /// Wait until the counter is no longer [seen], or [timeout] passes. Returns the counter.
+    /// Pure wait: no TLS state is touched, so no lock is needed.
+    pub fn wait_change(&self, seen: u64, timeout: std::time::Duration) -> u64 {
+        let s = self.seq.lock().unwrap_or_else(|p| p.into_inner());
+        let (s, _) = self
+            .cond
+            .wait_timeout_while(s, timeout, |v| *v == seen)
+            .unwrap_or_else(|p| p.into_inner());
+        *s
+    }
+}
+
+fn spawn_reader(
+    raw: &TcpStream,
+    signal: std::sync::Arc<DataSignal>,
+) -> std::io::Result<Receiver<WireChunk>> {
     let mut sock = raw.try_clone()?;
     // Small queue: enough to keep the pipe busy, small enough that a burst of video frames
     // cannot pile up hundreds of KB ahead of the frame a key just caused (measured: a 512 KB
@@ -227,16 +280,20 @@ fn spawn_reader(raw: &TcpStream) -> std::io::Result<Receiver<WireChunk>> {
                 match sock.read(&mut buf) {
                     Ok(0) => {
                         let _ = tx.send(WireChunk::Eof);
+                        signal.bump();
                         break;
                     }
                     Ok(n) => {
                         if tx.send(WireChunk::Data(buf[..n].to_vec())).is_err() {
                             break;
                         }
+                        // After the send, so a waiter that sees the bump can read at once.
+                        signal.bump();
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(e) => {
                         let _ = tx.send(WireChunk::Failed(e));
+                        signal.bump();
                         break;
                     }
                 }
@@ -980,6 +1037,32 @@ mod tests {
         assert_eq!(&buf[..5], b"world");
         let e = r.read_into(&mut buf).expect_err("then empty");
         assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// B-179: the byte signal wakes a waiter at once, returns the new counter, keeps a
+    /// timeout when nothing arrives, and needs no TLS lock.
+    #[test]
+    fn data_signal_wakes_on_bump_and_times_out_when_idle() {
+        let sig = DataSignal::new();
+        let seen = sig.seq();
+        let waker = sig.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            waker.bump();
+        });
+        let started = std::time::Instant::now();
+        let after = sig.wait_change(seen, Duration::from_secs(2));
+        assert_ne!(after, seen, "a bump must wake the waiter");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "waiter did not wake promptly: {:?}",
+            started.elapsed()
+        );
+        t.join().unwrap();
+        let started = std::time::Instant::now();
+        let same = sig.wait_change(after, Duration::from_millis(30));
+        assert_eq!(same, after, "no bump means no change");
+        assert!(started.elapsed() >= Duration::from_millis(25));
     }
 
     /// B-178: `ready` must not consume a chunk and must not block; a peeked chunk still

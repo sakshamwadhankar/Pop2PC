@@ -1058,6 +1058,11 @@ fn pipeline_loop(
         let mut g = lock_tls(tls)?;
         g.sock.set_tick(Some(Duration::from_millis(tick_ms)));
     }
+    // B-179: cross-thread byte signal, used only by the no_block_read wait.
+    let data_signal = {
+        let g = lock_tls(tls)?;
+        g.sock.signal()
+    };
     let read_socket = {
         let g = lock_tls(tls)?;
         g.sock
@@ -1336,13 +1341,19 @@ fn pipeline_loop(
                 // that mutex. With no_block_read the pipeline drops the mutex and comes back
                 // in 1 ms unless bytes are already waiting.
                 if no_block_read {
-                    let ready = {
+                    // B-179: sleep on the reader thread's byte signal WITHOUT the TLS
+                    // mutex. The old 1 ms poll kept the lock free but woke on a timer;
+                    // this wakes the moment bytes arrive and holds no lock while waiting.
+                    // Take the lock only for the microsecond-length "is a chunk queued?"
+                    // check, otherwise a chunk that arrived during the last read would
+                    // be missed and the wait would sleep for the whole tick.
+                    let seen = data_signal.seq();
+                    let queued = {
                         let mut g = lock_tls(tls)?;
                         g.sock.ready()
                     };
-                    if !ready {
-                        std::thread::sleep(Duration::from_millis(1));
-                        continue;
+                    if !queued {
+                        data_signal.wait_change(seen, Duration::from_millis(tick_ms.max(1)));
                     }
                 }
                 let pre_lock = now_us64();
