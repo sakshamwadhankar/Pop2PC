@@ -239,6 +239,7 @@ fn print_usage() {
          \x20        [--fast-input] send input from its own thread (B-176)\n  \
         [--input-stamp] log each key's write wait and sync the clock next to it (B-177)\n  \
         [--tick-ms <n>] pipeline read tick in ms; lower means input leaves sooner (B-177)\n  \
+        [--no-block-read] do not hold the TLS lock while waiting for the socket (B-178)\n  \
          \x20        (Exit button on the locked desktop; Esc closes desktop menus, F11 windowed)\n  \
          udreceiver lock-status                          input desktop, lock state, journal, hook counters\n  \
          udreceiver lock-exit                            signal a running lock to exit (named event)\n  \
@@ -445,6 +446,9 @@ fn cmd_view(rest: &[String]) -> ExitCode {
     // sample next to it, so `pc>phone` can be split against the link round trip.
     let input_stamp = rest.iter().any(|a| a == "--input-stamp");
     let tick_ms: u64 = flag(rest, "--tick-ms", "5").parse().unwrap_or(5).max(1);
+    // B-178: never hold the TLS mutex while waiting for socket bytes, so an input write
+    // from --fast-input does not wait for the pipeline's read. Default OFF.
+    let no_block_read = rest.iter().any(|a| a == "--no-block-read");
     let x: i32 = flag(rest, "--x", "0").parse().unwrap_or(0);
     let y: i32 = flag(rest, "--y", "0").parse().unwrap_or(0);
     let w: i32 = flag(rest, "--w", "0").parse().unwrap_or(0);
@@ -481,6 +485,7 @@ fn cmd_view(rest: &[String]) -> ExitCode {
         fast_input,
         input_stamp,
         tick_ms,
+        no_block_read,
         type_test,
     };
     match view::run(&addr, &opts, &id, &store) {

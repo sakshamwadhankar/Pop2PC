@@ -51,6 +51,8 @@ pub struct ChunkReader {
     pos: usize,
     tick: Option<Duration>,
     eof: bool,
+    /// B-178: a chunk taken by `ready()` and not yet consumed by `fill()`.
+    stash: Option<WireChunk>,
 }
 
 impl ChunkReader {
@@ -61,6 +63,7 @@ impl ChunkReader {
             pos: 0,
             tick: None,
             eof: false,
+            stash: None,
         }
     }
 
@@ -70,10 +73,31 @@ impl ChunkReader {
         self.tick = tick;
     }
 
+    /// B-178: is any wire byte already here? The pipeline uses this to skip a blocking
+    /// read while a dedicated input sender holds no lock: the read would hold the TLS mutex
+    /// until a whole TLS record arrives (measured 13.8 ms p50), and an input write waits
+    /// for that mutex.
+    fn ready(&mut self) -> bool {
+        if self.pos < self.cur.len() || self.stash.is_some() {
+            return true;
+        }
+        // Keep the chunk we peeked at: try_recv would otherwise consume it.
+        match self.rx.try_recv() {
+            Ok(c) => {
+                self.stash = Some(c);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Wait for the next wire chunk; `WouldBlock` when the tick expires first.
     fn fill(&mut self) -> std::io::Result<()> {
         loop {
-            let chunk = match self.tick {
+            let chunk = if let Some(c) = self.stash.take() {
+                c
+            } else {
+                match self.tick {
                 Some(d) => match self.rx.recv_timeout(d) {
                     Ok(c) => c,
                     Err(RecvTimeoutError::Timeout) => {
@@ -94,6 +118,7 @@ impl ChunkReader {
                         return Ok(());
                     }
                 },
+                }
             };
             match chunk {
                 WireChunk::Data(v) if v.is_empty() => continue,
@@ -145,6 +170,11 @@ impl ChanStream {
 
     pub fn set_tick(&mut self, tick: Option<Duration>) {
         self.reader.set_tick(tick);
+    }
+
+    /// B-178: true when a read of this stream would not wait for the socket.
+    pub fn ready(&mut self) -> bool {
+        self.reader.ready()
     }
 
     pub fn set_nodelay(&self, on: bool) -> std::io::Result<()> {
@@ -950,6 +980,25 @@ mod tests {
         assert_eq!(&buf[..5], b"world");
         let e = r.read_into(&mut buf).expect_err("then empty");
         assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// B-178: `ready` must not consume a chunk and must not block; a peeked chunk still
+    /// reads out in order, and an empty stream reports not ready.
+    #[test]
+    fn ready_peeks_without_consuming_and_still_reads_in_order() {
+        let (tx, mut r) = chunk_reader(Some(Duration::from_millis(10)));
+        assert!(!r.ready(), "empty stream is not ready");
+        tx.send(WireChunk::Data(b"ab".to_vec())).unwrap();
+        tx.send(WireChunk::Data(b"cd".to_vec())).unwrap();
+        assert!(r.ready(), "queued chunk is ready");
+        assert!(r.ready(), "the peek is kept, not lost");
+        let mut buf = [0u8; 8];
+        assert_eq!(r.read_into(&mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], b"ab");
+        assert!(r.ready(), "second chunk still queued");
+        assert_eq!(r.read_into(&mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], b"cd");
+        assert!(!r.ready(), "drained");
     }
 
     /// Pairing and bench run with no tick: a read must wait for the reader thread rather

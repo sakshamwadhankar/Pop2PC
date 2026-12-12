@@ -278,6 +278,10 @@ pub struct ViewOptions {
     /// B-177 Part 1: how long the pipeline waits for the next inbound chunk before it flushes
     /// queued input, in ms. 5 is the shipped value; a smaller tick lets input out sooner.
     pub tick_ms: u64,
+    /// B-178: do not hold the TLS mutex while waiting for the socket. The pipeline skips
+    /// the read unless bytes are already waiting, so the fast input sender can write at
+    /// once. Needs `--fast-input` to matter; OFF by default.
+    pub no_block_read: bool,
     /// `--type-test <N>`: after video is up, type N keys 400 ms apart, print one LATSUMMARY
     /// line and exit through the normal path. 0 = off (the normal view).
     pub type_test: u32,
@@ -374,6 +378,7 @@ pub fn run(
     let opts_fast_input = opts.fast_input;
     let opts_input_stamp = opts.input_stamp;
     let opts_tick_ms = opts.tick_ms.max(1);
+    let opts_no_block_read = opts.no_block_read;
     let reconnect_addr = addr.to_string();
     let reconnect_identity = identity.clone();
     let pipeline = std::thread::Builder::new()
@@ -383,6 +388,7 @@ pub fn run(
             let fast = opts_fast_input;
             let stamp_keys = opts_input_stamp;
             let tick_ms = opts_tick_ms;
+            let no_block = opts_no_block_read;
             let r = loop {
                 let stream = match tls.take() {
                     Some(s) => s,
@@ -391,6 +397,7 @@ pub fn run(
                 let shared_tls = std::sync::Arc::new(std::sync::Mutex::new(stream));
                 let result = pipeline_loop(
                     &shared_tls, fast, stamp_keys, tick_ms, &sh, soft, secs, freeze, no_vsync,
+                    no_block,
                 );
                 tls = std::sync::Arc::into_inner(shared_tls).map(|m| {
                     m.into_inner().unwrap_or_else(|p| p.into_inner())
@@ -1043,6 +1050,7 @@ fn pipeline_loop(
     seconds: u64,
     freeze_video_after: u64,
     no_vsync: bool,
+    no_block_read: bool,
 ) -> Result<(), String> {
     // B-177 Part 1: the tick bounds how long a queued key waits for the blocking read to
     // return, because the pipeline can only write input between reads.
@@ -1143,10 +1151,18 @@ fn pipeline_loop(
                         note_input_wait(&events, -1, 0.0, "fast");
                     }
                     let payload = phase5::pack_input_events(&events);
+                    // B-178: the wait for the TLS mutex is NOT in INPUTWAIT (that ends at the
+                    // dequeue). The pipeline holds this mutex during its blocking read, so
+                    // this is where a key can still lose time on the PC.
+                    let lock_t0 = now_us64();
                     let mut g = match t.lock() {
                         Ok(g) => g,
                         Err(_) => break,
                     };
+                    if input_stamp {
+                        let w = (now_us64() - lock_t0) as f64 / 1000.0;
+                        println!("[{TAG}] INPUTLOCK wait={w:.1}ms");
+                    }
                     let mut w = PriorityWriter::new(&mut *g);
                     let r: Result<(), String> = match Message::new(CH_INPUT, payload) {
                         Ok(m) => match w.push(m) {
@@ -1315,9 +1331,35 @@ fn pipeline_loop(
             }
             media.pump_audio()?;
             let Some(m) = pending.pop_front() else {
+                // B-178: the blocking read holds the TLS mutex until a whole TLS record
+                // arrives (13.8 ms p50 with video on), and the fast input sender waits for
+                // that mutex. With no_block_read the pipeline drops the mutex and comes back
+                // in 1 ms unless bytes are already waiting.
+                if no_block_read {
+                    let ready = {
+                        let mut g = lock_tls(tls)?;
+                        g.sock.ready()
+                    };
+                    if !ready {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                }
+                let pre_lock = now_us64();
                 let read_result = {
                     let mut g = lock_tls(tls)?;
-                    std::io::Read::read(&mut *g, &mut read_buf)
+                    // B-178: how long the pipeline holds the TLS mutex (the fast sender
+                    // waits for exactly this) and how long it had to wait for it.
+                    let hold0 = now_us64();
+                    let r = std::io::Read::read(&mut *g, &mut read_buf);
+                    if input_stamp {
+                        println!(
+                            "[{TAG}] PIPEREAD lockwait={:.1}ms hold={:.1}ms",
+                            (hold0 - pre_lock) as f64 / 1000.0,
+                            (now_us64() - hold0) as f64 / 1000.0
+                        );
+                    }
+                    r
                 };
                 match read_result {
                     Ok(0) => {
