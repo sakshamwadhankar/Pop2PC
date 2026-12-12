@@ -170,6 +170,28 @@ already <= 11 KB, and round 2 gave A 55.1 vs B 60.1, so it is noise and the flag
 The separate-input-socket plan (S2) was not built: the lock that blocked input was the PC's,
 not the phone's.
 
+B-179 (2026-12-12, phone 2c0f6edc, USB tethering). Part 1: the input wait is gone by default.
+The pipeline now waits on a byte signal from the socket reader thread (a condvar; no TLS lock
+while waiting) and takes the TLS mutex only to feed rustls and to write. The fast input sender
+uses the same mutex, so writes stay in order and the stream is never used by two threads at once.
+Interleaved A/B, 3 pairs, direct mode, A = old path (`--legacy-input`), B = new default: p50
+A 52.5/57.0/56.2 (median 56.2) vs B 51.4/51.6/51.6 (51.6), -4.6 ms; p95 70.0 vs 68.3;
+pc>phone 10.7 -> 3.0 ms. New default, old path behind `--legacy-input` for one release. A single
+later run measured 52.0 ms p50, so the exact p50 moves between runs; the 3-pair A/B is the number.
+
+Part 2: `directshell` (debug flag, OFF). The real Presentation stays on its own VirtualDisplay so
+focus, the IME and input dispatch are unchanged, but that display's surface is now an ImageReader
+nobody reads; the encoder's input surface gets only frames `DirectShellRenderer` draws from
+`ShellRoot.draw(canvas)` inside a RenderNode (ViewTreeObserver.OnDrawListener for invalidations,
+plus one draw right after each dispatched input). Status: the session came up on the phone
+("P5 directshell up 1728x1080 ... shell=ShellRoot display=ImageReader", phone log) and the
+typing run measured p50 69.0 ms with n=42 of 50 reports, but the picture on the PC was a plain
+background: the shell's taskbar, windows and Start menu did not appear. So nothing is verified
+here: no part (a)-(d) result, no A/B, and the latency number is not comparable (it is worse than
+the normal shell). Next step is to find why a view tree attached to another display draws only
+part of itself when `draw(canvas)` is called; the composed-surface way (B-175 Q2) is the known
+fallback for content with its own surface.
+
 | ID | What is wrong | Where (file and function) | Found on | Severity |
 |---|---|---|---|---|
 | B-003 | The engine's `getLaunchIntentForPackage` returns null for Chrome although Android resolves `com.google.android.apps.chrome.Main`, so Chrome starts blank or not at all. | `android/engine/vendor/source/Bcore`: `IPackageManagerProxy.java`, `ActivityStack.startActivity` | phone, emulator | major |
@@ -197,6 +219,7 @@ not the phone's.
 | B-167 | Release builds run debug work: `probeGuestSignatures` runs on every moved guest activity and the engine logs `B1_SERVICE_*` lines on every service call. | `GuestPresentationHost.java` `moveAfterResume`, `B1_SERVICE` patches in `android/engine/fetch-source.sh` | code-only | minor |
 | B-169 | `android/gradlew` is a custom bash script with no `gradlew.bat` and no Gradle wrapper jar, so Windows builds need Git Bash or WSL. | `android/gradlew` | code-only | minor |
 | B-175 | Direct-draw proof (debug, `directdraw` OFF): drawing with HardwareRenderer into the encoder input surface cuts typing p50 79.9 -> 54.0 ms (dispatch>drawn 12.3 -> 1.6, drawn>encoded 43.7 -> 32.1). A composed ImageReader surface works but adds ~47 ms image->encoded (key->encoded 57.2 ms, composed stream 62-64 fps, +9.8 MB PSS); follow-up: the draw/fence is only 1.5 ms, encoder queue drain is ~48 ms, coalescing -0.7 ms (OFF), 30 fps pacing loses 6.4 ms (OFF), 1600x900 -2.6 ms p50 / -12 ms p95 (flag OFF), PC `--fast-input` +0.4 ms (OFF). | `android/app/.../DirectProbe.kt` (`DirectProbeRenderer`, `ComposedProbeView`), `Phase5Encoder.kt` (`directMode`), `Phase5Session.kt` (`enableVideo`, `startComposeProbe`, `logQ2`), `Phase12Tuning.kt` | phone | minor |
+| B-179 | Part 1 (fixed): input left by default at once, typing p50 56.2 -> 51.6 ms, p95 70.0 -> 68.3, pc>phone 10.7 -> 3.0. Part 2 (open): `directshell` keeps the real Presentation on an ImageReader display and draws ShellRoot into the encoder, but the PC showed only a plain background - the shell did not render, so a-d and the A/B are unverified. | `pc/udreceiver/src/view.rs` (`pipeline_loop`, DataSignal wait), `pc/udreceiver/src/session.rs` (`DataSignal`), `android/app/.../DirectShell.kt`, `Phase5Session.kt` (`startDirectShell`), `Phase5Desktop.kt` (`onInputDispatched`) | phone | major |
 | B-178 | The ~8 ms left on pc>phone is the PC, not the phone: the pipeline held the one TLS mutex for its whole blocking read (13.8 ms p50 with video on), so a key written by `--fast-input` waited 8.7 ms p50 for that mutex. `--no-block-read` (read only when bytes are already queued) drops pc>phone 12.0 -> 2.6 ms and typing p50 55.8 -> 45.0 ms; video stays ~62 fps with 0 dropped. Conscrypt's `Java8EngineSocket` uses separate `readLock`/`writeLock`, so a video write does not block a read. | `pc/udreceiver/src/view.rs` (`pipeline_loop`, INPUTLOCK/PIPEREAD probes), `pc/udreceiver/src/session.rs` (`ChunkReader::ready`), `android/app/.../Phase4LinkService.kt` (`sock=` log, read trace), `Phase12Tuning.kt` (`smallchunk`, `socktrace`) | phone | minor |
 | B-177 | pc>phone (10-12 ms) is not a clock-sync error: about 2-3 ms is the PC pipeline read tick and the rest waits before the phone's input read returns, behind the phone's video writes. `--tick-ms 1 --fast-input` gains 3.3 ms p50 (58.2 -> 54.9) and `inflight1` in direct+compose mode gains 5.7 ms (61.7 -> 56.0, drawn>encoded 45.0 -> 33.0) but drops composed fps to 32-37 and skips ~45 % of animation frames, so it stays OFF. The three encoder-key A/Bs (`lowlat`, `prio`, `slice1`) each moved p50 by less than 1.1 ms; defaults unchanged. | `pc/udreceiver/src/view.rs` (`pipeline_loop`, `flush_input`, `INPUTWAITSUMMARY`), `pc/udreceiver/src/phase5.rs` (`offset_range_us`), `android/app/.../DirectProbe.kt` (`inflight`, `onEncoderOutput`, `scheduleInflightGuard`), `Phase12Tuning.kt` (`inflightLimit`) | phone | minor |
 | B-173 | Typing latency concentrates in `drawn>encoded` (54.5 ms p50, the biggest of the six stages); its split is drawn>avail 21.3, avail>gl 0.3, gl>encoded 33.0 ms. Fixed in part by `oprate` (p50 99.3 -> 86.9 ms). C5 (`vdhz`, 90 Hz VirtualDisplay + 90 fps encode) reached a real 90 Hz display but did not move drawn>avail or dispatch>drawn (p50 +2.2 ms); the remaining target is drawn>avail ~21 ms (VirtualDisplay composition, no public API shortens it). | `android/app/.../Phase5Encoder.kt` (`drawFrame`, `outputLoop`), `Phase5Desktop.kt` (`createDisplay`), `Phase5Session.kt` (`sendLatency`), `pc/udreceiver/src/view.rs` (`parse_lat_report`, `LatReport::stages`) | phone | minor |

@@ -86,6 +86,10 @@ class Phase5Session(
 
     // B-175 (debug-only proof): direct drawing into the encoder input surface.
     private var directRenderer: DirectProbeRenderer? = null
+    /** B-179 Part 2: the real shell drawn straight into the encoder (directshell). */
+    private var directShell: DirectShellRenderer? = null
+    /** The display surface in directshell mode: never read, it only keeps layout alive. */
+    private var shellReader: ImageReader? = null
     private var composeReader: ImageReader? = null
     private var composeDisplay: VirtualDisplay? = null
     private var composePres: Presentation? = null
@@ -204,6 +208,10 @@ class Phase5Session(
                 videoGate.set(false)
                 return false
             }
+            if (Phase12Tuning.directShell) {
+                // B-179 Part 2: the real shell, not the probe picture.
+                return startDirectShell(enc, surf, encW, encH)
+            }
             val renderer = DirectProbeRenderer(
                 surf, encW, encH,
                 onKeyDraw = { tUs ->
@@ -308,6 +316,79 @@ class Phase5Session(
     }
 
     /**
+     * B-179 Part 2 (debug only): keep the real Presentation so focus, the IME, input dispatch
+     * and invalidation work as today, but stop feeding the encoder from that display. Its
+     * surface is an ImageReader nobody reads; the encoder's input surface receives only the
+     * frames [DirectShellRenderer] draws from the ShellRoot view tree.
+     */
+    private fun startDirectShell(
+        enc: Phase5Encoder,
+        surf: android.view.Surface,
+        ew: Int,
+        eh: Int,
+    ): Boolean {
+        val ir = try {
+            ImageReader.newInstance(ew, eh, PixelFormat.RGBA_8888, 2)
+        } catch (t: Throwable) {
+            say("P5 directshell ImageReader FAILED ${t.javaClass.simpleName}")
+            enc.stop(); encoder = null; videoGate.set(false)
+            return false
+        }
+        shellReader = ir
+        val d = service.desktopRuntime.current()
+        val resumed = Phase5Host.activity()
+        val live = if (d != null && d.running) {
+            d
+        } else {
+            val fresh = Phase5Desktop(service.applicationContext, resumed, ew, eh)
+            if (!fresh.createDisplay(ir.surface)) {
+                say("P5 directshell display FAILED")
+                ir.close(); shellReader = null
+                enc.stop(); encoder = null; videoGate.set(false)
+                return false
+            }
+            var ok = false
+            val latch = java.util.concurrent.CountDownLatch(1)
+            main.post {
+                try { ok = fresh.showPresentation() } finally { latch.countDown() }
+            }
+            latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            if (!ok) {
+                say("P5 directshell shell FAILED to start")
+                ir.close(); shellReader = null
+                enc.stop(); encoder = null; videoGate.set(false)
+                return false
+            }
+            fresh
+        }
+        desktop = live
+        service.desktopRuntime.adopt(live)
+        val shell = live.shell()
+        if (shell == null) {
+            say("P5 directshell has no shell view")
+            enc.stop(); encoder = null; videoGate.set(false)
+            return false
+        }
+        val rs = DirectShellRenderer(
+            shell, surf, ew, eh,
+            onKeyDraw = { tUs ->
+                val p = probe.get()
+                if (p != null && p.tDrawUs == 0L) p.tDrawUs = tUs
+            },
+            onFrameDrawn = { _ -> },
+        )
+        directShell = rs
+        rs.start()
+        enc.directRedraw = { rs.requestDraw() }
+        // Dispatch first, then draw at once: the shell's invalidations are already applied.
+        live.onInputDispatched = { rs.inputDraw() }
+        Phase5Dispatch.bind(this)
+        main.postDelayed({ enc.redrawNow(); enc.requestKeyframe() }, 300)
+        say("P5 directshell up ${ew}x$eh encoder=${enc.codecName} shell=${shell.javaClass.simpleName} display=ImageReader")
+        return true
+    }
+
+    /**
      * B-175 Q2 (debug only): a second, small VirtualDisplay whose Surface is an ImageReader.
      * A Presentation on it animates; each new image is wrapped as a hardware Bitmap and
      * composed into the direct frame by [renderer] as one window.
@@ -403,6 +484,10 @@ class Phase5Session(
         }
         directRenderer?.stop()
         directRenderer = null
+        directShell?.stop()
+        directShell = null
+        shellReader?.close()
+        shellReader = null
         stopComposeProbe()
         val d = desktop
         desktop = null

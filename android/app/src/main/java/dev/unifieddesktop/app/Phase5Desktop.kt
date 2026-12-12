@@ -210,15 +210,33 @@ class Phase5Desktop(
     private fun sx(x: Int) = x.coerceIn(0, displayW - 1)
     private fun sy(y: Int) = y.coerceIn(0, displayH - 1)
 
+    /**
+     * B-179 Part 2: called after every input event was dispatched to the shell, so the
+     * direct-shell renderer can draw the result at once (before the next display frame).
+     */
+    var onInputDispatched: (() -> Unit)? = null
+
     /** Hover move (no button held) or drag (button held): the shell decides from its state. */
-    fun setCursor(x: Int, y: Int) = desktop?.moveTo(sx(x), sy(y)) ?: Unit
+    fun setCursor(x: Int, y: Int) {
+        desktop?.moveTo(sx(x), sy(y))
+        onInputDispatched?.invoke()
+    }
 
-    fun pointerButton(button: Int, down: Boolean, x: Int, y: Int) =
-        desktop?.mouseButton(button, down, sx(x), sy(y)) ?: Unit
+    fun pointerButton(button: Int, down: Boolean, x: Int, y: Int) {
+        desktop?.mouseButton(button, down, sx(x), sy(y))
+        onInputDispatched?.invoke()
+    }
 
-    fun wheel(delta: Int, x: Int, y: Int) = desktop?.wheel(delta, sx(x), sy(y)) ?: Unit
+    fun wheel(delta: Int, x: Int, y: Int) {
+        desktop?.wheel(delta, sx(x), sy(y))
+        onInputDispatched?.invoke()
+    }
 
-    fun key(down: Boolean, keyCode: Int, scan: Int, meta: Int) = desktop?.key(down, keyCode, scan, meta) ?: false
+    fun key(down: Boolean, keyCode: Int, scan: Int, meta: Int): Boolean {
+        val handled = desktop?.key(down, keyCode, scan, meta) ?: false
+        onInputDispatched?.invoke()
+        return handled
+    }
 
     /** Releases everything the PC still holds; returns (keys released, buttons released). */
     fun releaseAll(): Pair<Int, Int> = desktop?.releaseAll() ?: Pair(0, 0)

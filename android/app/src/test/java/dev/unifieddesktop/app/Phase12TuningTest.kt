@@ -164,6 +164,18 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.describe().contains("vdhz=false"))
     }
 
+    /** B-179 Part 2: directshell ships OFF and is settable by name. */
+    @Test
+    fun b179_directshell_defaults_off_and_is_settable() {
+        reset()
+        assertFalse(Phase12Tuning.directShell)
+        assertTrue(Phase12Tuning.setFlag("directshell", true))
+        assertTrue(Phase12Tuning.directShell)
+        assertTrue(Phase12Tuning.describe().contains("directshell=true"))
+        assertTrue(Phase12Tuning.setFlag("directshell", false))
+        assertFalse(Phase12Tuning.directShell)
+    }
+
     /** B-178 S1: chunk flags ship OFF and set 16384 or 8192 bytes by name. */
     @Test
     fun b178_chunk_flags_default_off_and_are_settable() {
