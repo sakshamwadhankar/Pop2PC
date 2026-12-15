@@ -115,6 +115,12 @@ $recv = Start-Process -FilePath $exe `
 $armed = $NoProbe
 $deadline = (Get-Date).AddSeconds(90)
 while (-not $NoProbe -and (Get-Date) -lt $deadline -and -not $recv.HasExited) {
+    # B-179 fix: logcat is cleared FIRST, so both answers below belong to this round. The loop
+    # used to clear it after the open, and stop as soon as probe=on matched; when the shell
+    # came up between the two broadcasts, open failed ("shell not up") but probe succeeded,
+    # so the loop stopped with no Test window open and typing went to no view (all six A/B
+    # runs had windows=0, keyAtFocused=0). Now both answers must match.
+    Invoke-Adb @("logcat", "-c") | Out-Null
     $open = Broadcast "phase4x" "p6:open:test"
     Start-Sleep -Milliseconds 300
     # `am broadcast` prints no receiver data, so the harness answer never comes back through
@@ -122,11 +128,12 @@ while (-not $NoProbe -and (Get-Date) -lt $deadline -and -not $recv.HasExited) {
     # arming there. The command carries no space on purpose - PowerShell 5.1 drops the
     # second half of an --es value at the space - and `probe-chip` with no argument arms the
     # chip (Phase6Dispatch.ProbeCommands.chipOn: anything but "off").
-    Invoke-Adb @("logcat", "-c") | Out-Null
     Broadcast "phase4x" "p6:probe-chip" | Out-Null
     Start-Sleep -Milliseconds 300
     $lc = Invoke-Adb @("logcat", "-d")
-    if ($lc -match "P6DISPATCH answer=probe=on") { $armed = $true; break }
+    if (($lc -match "P6DISPATCH answer=probe=on") -and ($lc -match "P6DISPATCH answer=opened Test")) {
+        $armed = $true; break
+    }
     Start-Sleep -Milliseconds 700
 }
 if (-not $armed) { Write-Host "WARNING: probe chip never armed (no live desktop?)" }
