@@ -407,8 +407,19 @@ class Phase5Session(
         // Dispatch first, then draw at once: the shell's invalidations are already applied.
         live.onInputDispatched = { rs.inputDraw() }
         Phase5Dispatch.bind(this)
+        // B-179 follow-up (debug flag shellnodisp): detach the Presentation's display surface
+        // after the shell has laid out, so the system stops composing the shell into the
+        // ImageReader a second time while DirectShellRenderer draws it into the encoder.
+        if (Phase12Tuning.shellNoDisplay) {
+            shell.post {
+                if (directShell === rs) {
+                    live.detachSurface()
+                    say("P5 directshell display surface detached (shellnodisp)")
+                }
+            }
+        }
         main.postDelayed({ enc.redrawNow(); enc.requestKeyframe() }, 300)
-        say("P5 directshell up ${ew}x$eh encoder=${enc.codecName} shell=${shell.javaClass.simpleName} display=ImageReader")
+        say("P5 directshell up ${ew}x$eh encoder=${enc.codecName} shell=${shell.javaClass.simpleName} display=ImageReader shellnodisp=${Phase12Tuning.shellNoDisplay}")
         return true
     }
 

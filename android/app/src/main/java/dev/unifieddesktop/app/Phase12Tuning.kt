@@ -156,6 +156,14 @@ object Phase12Tuning {
     @Volatile var shellDiag = false
         private set
 
+    /**
+     * B-179 follow-up: with directshell, detach the Presentation display's surface
+     * (VirtualDisplay.setSurface(null)) after the shell laid out, so the system does not
+     * compose the shell a second time. Debug only, only read with directshell; OFF by
+     * default; `shellnodisp`.
+     */
+    @Volatile var shellNoDisplay = false
+        private set
 
     /**
      * B-178 S1: cap one outgoing frame at this many bytes (the receiver joins MORE_FOLLOWS
@@ -203,6 +211,7 @@ object Phase12Tuning {
         "inflight2" -> { inflight2 = on; true }
         "directshell" -> { directShell = on; true }
         "shelldiag" -> { shellDiag = on; true }
+        "shellnodisp" -> { shellNoDisplay = on; true }
         "smallchunk" -> { chunkBytes = if (on) 16384 else 0; true }
         "smallchunk8" -> { chunkBytes = if (on) 8192 else 0; true }
         "socktrace" -> { sockTrace = on; true }
@@ -277,5 +286,5 @@ object Phase12Tuning {
             "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw compose=$composeProbe coalesce=$composeCoalesce pace=$composePace " +
             "lowlat=$encLowLatencyKeys prio=$encPriority slice1=$sliceOne smallenc=$smallEncode " +
             "inflight=${inflightLimit()} chunk=${videoChunkBytes()} socktrace=$sockTrace " +
-            "directshell=$directShell shelldiag=$shellDiag"
+            "directshell=$directShell shelldiag=$shellDiag shellnodisp=$shellNoDisplay"
 }

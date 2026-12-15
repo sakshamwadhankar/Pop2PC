@@ -215,6 +215,19 @@ class Phase12TuningTest {
         assertFalse(Phase12Tuning.sockTrace)
     }
 
+    /** B-179 follow-up: shellnodisp ships OFF and is set by name. */
+    @Test
+    fun b179_shellnodisp_defaults_off_and_is_settable() {
+        reset()
+        assertFalse(Phase12Tuning.shellNoDisplay)
+        assertTrue(Phase12Tuning.describe().contains("shellnodisp=false"))
+        assertTrue(Phase12Tuning.setFlag("shellnodisp", true))
+        assertTrue(Phase12Tuning.shellNoDisplay)
+        assertTrue(Phase12Tuning.describe().contains("shellnodisp=true"))
+        assertTrue(Phase12Tuning.setFlag("shellnodisp", false))
+        assertFalse(Phase12Tuning.shellNoDisplay)
+    }
+
     /** B-173 C5: pure helper - 90 fps when the flag is on, the plan's fps otherwise. */
     @Test
     fun b173_encoderFps_follows_the_vdhz_flag() {
