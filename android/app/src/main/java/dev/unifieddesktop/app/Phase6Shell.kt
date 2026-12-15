@@ -194,6 +194,10 @@ class ShellRoot(
             invalidate()
         }
 
+        fun countNow(): Int = count
+        fun reportedNow(): Int = reported
+        fun flashingNow(): Boolean = SystemClock.uptimeMillis() < untilMs
+
         fun flash() {
             if (!armed) {
                 P7Log.say(context, "P5PROBE chip flash SKIPPED (armed=false)")
@@ -233,6 +237,11 @@ class ShellRoot(
     private var keyFlashes = 0
     private var buttonsAllTime = 0
     private var keyAtFocused = 0
+
+    /** B-179 follow-up: where one key-down spends time on the UI thread (µs). */
+    @Volatile var lastKeyFlashUs = 0L
+    @Volatile var lastKeyContentUs = 0L
+    @Volatile var lastKeyLogUs = 0L
 
     init {
         // Layer order, bottom to top: wallpaper, windows, taskbar, start menu, cursor. The
@@ -1060,13 +1069,20 @@ class ShellRoot(
         val browser = frame.content as? BrowserView
         if (browser != null && browser.handleShortcut(down, keyCode, meta)) return true
         keyAtFocused++
+        val kt0 = System.nanoTime() / 1000
         if (down) {
             keyFlashes++
             probeChip.flash()
             flashFrame()
         }
+        val kt1 = System.nanoTime() / 1000
         val handled = frame.keyToContent(down, keyCode, scan, meta)
+        val kt2 = System.nanoTime() / 1000
         if (down) P7Log.say(context, "P6SHELL key code=$keyCode meta=$meta focused=${frame.win.title} handled=$handled")
+        val kt3 = System.nanoTime() / 1000
+        lastKeyFlashUs = kt1 - kt0
+        lastKeyContentUs = kt2 - kt1
+        lastKeyLogUs = kt3 - kt2
         return handled
     }
 
@@ -1090,6 +1106,28 @@ class ShellRoot(
     /** What the `p5text` harness reads: the focused window's content text. */
     fun focusedText(): String =
         model.focusedId?.let { frames[it]?.contentText() } ?: ""
+
+    /**
+     * B-179 follow-up: what a draw right now would paint, for the key-frame check. The model
+     * text is the content text; the layout text is what the focused Test window's EditText
+     * currently has laid out (stale after a key until a layout pass). The chip line shows the
+     * probe chip's flash count, how many it has drawn, and whether it is white right now.
+     */
+    fun debugFrameState(): String {
+        val f = model.focusedId?.let { frames[it] }
+        val td = f?.content as? TestDesktop
+        val modelText = focusedText()
+        val layout = td?.edit?.layout
+        val layoutText = layout?.text?.toString()
+        val layoutEnd = layout?.getLineEnd(layout.lineCount - 1) ?: -1
+        return "win=${f?.win?.title ?: "-"} textLen=${modelText.length} " +
+            "last=${modelText.lastOrNull() ?: '-'} " +
+            "layoutLen=${layoutText?.length ?: -1} layoutEnd=$layoutEnd " +
+            "layoutMatches=${layoutText == modelText} " +
+            "editLayoutReq=${td?.edit?.isLayoutRequested ?: false} " +
+            "chip=${probeChip.countNow()}/${probeChip.reportedNow()} chipWhite=${probeChip.flashingNow()} " +
+            "keyFlashUs=$lastKeyFlashUs keyContentUs=$lastKeyContentUs keyLogUs=$lastKeyLogUs"
+    }
 
     fun stats(): String =
         "windows=${model.size()} focused=${model.focusedId ?: -1} startMenu=${if (startMenuOpen()) 1 else 0} " +

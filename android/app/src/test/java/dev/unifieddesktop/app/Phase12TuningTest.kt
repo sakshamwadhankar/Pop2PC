@@ -164,6 +164,17 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.describe().contains("vdhz=false"))
     }
 
+    /** B-179 diagnostic: shelldiag ships OFF and is settable by name. */
+    @Test
+    fun b179_shelldiag_defaults_off_and_is_settable() {
+        assertFalse(Phase12Tuning.shellDiag)
+        assertTrue(Phase12Tuning.setFlag("shelldiag", true))
+        assertTrue(Phase12Tuning.shellDiag)
+        assertTrue(Phase12Tuning.describe().contains("shelldiag=true"))
+        assertTrue(Phase12Tuning.setFlag("shelldiag", false))
+        assertFalse(Phase12Tuning.shellDiag)
+    }
+
     /** B-179 Part 2: directshell ships OFF and is settable by name. */
     @Test
     fun b179_directshell_defaults_off_and_is_settable() {
@@ -174,6 +185,15 @@ class Phase12TuningTest {
         assertTrue(Phase12Tuning.describe().contains("directshell=true"))
         assertTrue(Phase12Tuning.setFlag("directshell", false))
         assertFalse(Phase12Tuning.directShell)
+    }
+
+    /** B-179: both direct renderers send the six-field latency line (no availability stamp). */
+    @Test
+    fun b179_direct_lat_line_for_probe_and_directshell() {
+        assertFalse(Phase5Session.directLatLine(directProbe = false, directShellOn = false))
+        assertTrue(Phase5Session.directLatLine(directProbe = true, directShellOn = false))
+        assertTrue(Phase5Session.directLatLine(directProbe = false, directShellOn = true))
+        assertTrue(Phase5Session.directLatLine(directProbe = true, directShellOn = true))
     }
 
     /** B-178 S1: chunk flags ship OFF and set 16384 or 8192 bytes by name. */

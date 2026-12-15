@@ -151,6 +151,12 @@ object Phase12Tuning {
     @Volatile var directShell = false
         private set
 
+    /** B-179 diagnostic: once a second draw the shell into a software Bitmap and log the
+     *  number of pixels that differ from the fill colour. OFF by default; `shelldiag`. */
+    @Volatile var shellDiag = false
+        private set
+
+
     /**
      * B-178 S1: cap one outgoing frame at this many bytes (the receiver joins MORE_FOLLOWS
      * chunks). 0 means MAX_FRAME_PAYLOAD (65536). OFF by default; `p12:smallchunk:0|1`
@@ -196,6 +202,7 @@ object Phase12Tuning {
         "inflight1" -> { inflight1 = on; true }
         "inflight2" -> { inflight2 = on; true }
         "directshell" -> { directShell = on; true }
+        "shelldiag" -> { shellDiag = on; true }
         "smallchunk" -> { chunkBytes = if (on) 16384 else 0; true }
         "smallchunk8" -> { chunkBytes = if (on) 8192 else 0; true }
         "socktrace" -> { sockTrace = on; true }
@@ -270,5 +277,5 @@ object Phase12Tuning {
             "oprate=$operatingRateMax vdhz=$vdhz90Hz directdraw=$directdraw compose=$composeProbe coalesce=$composeCoalesce pace=$composePace " +
             "lowlat=$encLowLatencyKeys prio=$encPriority slice1=$sliceOne smallenc=$smallEncode " +
             "inflight=${inflightLimit()} chunk=${videoChunkBytes()} socktrace=$sockTrace " +
-            "directshell=$directShell"
+            "directshell=$directShell shelldiag=$shellDiag"
 }

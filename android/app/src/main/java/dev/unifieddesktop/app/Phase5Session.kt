@@ -67,6 +67,10 @@ class Phase5Session(
     companion object {
         const val TAG = "Phase5"
         const val MAX_QUEUED_VIDEO = 2
+
+        /** B-179: the six-field `lat` line is for both direct renderers (no availability stamp). */
+        fun directLatLine(directProbe: Boolean, directShellOn: Boolean): Boolean =
+            directProbe || directShellOn
         const val KEYFRAME_REQUEST_MIN_MS = 400L
         const val STATS_INTERVAL_MS = 1000L
         /** B-175 Q2: the small produced surface composed into the direct frame. */
@@ -88,8 +92,12 @@ class Phase5Session(
     private var directRenderer: DirectProbeRenderer? = null
     /** B-179 Part 2: the real shell drawn straight into the encoder (directshell). */
     private var directShell: DirectShellRenderer? = null
-    /** The display surface in directshell mode: never read, it only keeps layout alive. */
+    /** The display surface in directshell mode: drained at once, so the display never stalls. */
     private var shellReader: ImageReader? = null
+    /** B-179: background thread that drains [shellReader]. */
+    private var shellReaderThread: HandlerThread? = null
+    /** B-179: images the reader has drained (proves the display keeps producing frames). */
+    private val shellImages = AtomicInteger(0)
     private var composeReader: ImageReader? = null
     private var composeDisplay: VirtualDisplay? = null
     private var composePres: Presentation? = null
@@ -335,6 +343,20 @@ class Phase5Session(
             return false
         }
         shellReader = ir
+        // B-179: the drain only keeps the display's buffer queue moving. It did not fix the
+        // old "plain background" picture: a drain-off build showed the same shell, and that
+        // report came from a DPI-unaware capture that cropped the taskbar and the window away.
+        // Drain every image at once on a background thread so the queue never fills.
+        val ht = HandlerThread("p5-directshell-reader").also { it.start() }
+        shellReaderThread = ht
+        ir.setOnImageAvailableListener({ r ->
+            val img = try { r.acquireLatestImage() } catch (_: Throwable) { null }
+            if (img != null) {
+                try { img.close() } catch (_: Throwable) {}
+                val n = shellImages.incrementAndGet()
+                if (n == 1 || n % 300 == 0) say("P5 directshell reader drained=$n")
+            }
+        }, Handler(ht.looper))
         val d = service.desktopRuntime.current()
         val resumed = Phase5Host.activity()
         val live = if (d != null && d.running) {
@@ -376,6 +398,8 @@ class Phase5Session(
                 if (p != null && p.tDrawUs == 0L) p.tDrawUs = tUs
             },
             onFrameDrawn = { _ -> },
+            dispatchStamp = { probe.get()?.tDispatchUs ?: 0L },
+            say = { msg -> say(msg) },
         )
         directShell = rs
         rs.start()
@@ -486,7 +510,10 @@ class Phase5Session(
         directRenderer = null
         directShell?.stop()
         directShell = null
-        shellReader?.close()
+        try { shellReader?.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
+        shellReaderThread?.quitSafely()
+        shellReaderThread = null
+        try { shellReader?.close() } catch (_: Throwable) {}
         shellReader = null
         stopComposeProbe()
         val d = desktop
@@ -710,13 +737,25 @@ class Phase5Session(
     }
 
     private fun sendLatency(p: Probe, tEncUs: Long, seq: Int) {
+        // B-179 follow-up: split drawn>encoded for the matched directshell key frame into the
+        // key frame's draw (dispatch, record, prepare, syncAndDraw call) and the rest
+        // (GPU finish + encoder input queue + encode).
+        val sh = directShell
+        if (sh != null && sh.lastKeyDrawUs == p.tDrawUs) {
+            say("P5 LATSPLIT pts=${p.ptsUs} draw=${p.tDrawUs} keyUs=${sh.lastKeyDispatchUs} " +
+                "recUs=${sh.lastKeyRecUs} prepUs=${sh.lastKeyPrepUs} syncUs=${sh.lastKeySyncUs} " +
+                "enc=$tEncUs drawnToEnc=${tEncUs - p.tDrawUs} " +
+                "rest=${tEncUs - p.tDrawUs - sh.lastKeySyncUs}")
+        }
         // The last two fields split drawn>encoded: availUs is when the picture became
         // available to the encoder and ptsUs is what eglPresentationTimeANDROID carried, so
         // avail>gl + gl>encoded + drawn>avail add up to the old stage. A PC that predates
         // them parses the first six fields and ignores the rest. B-175 direct mode has no
         // availability stamp (there is no SurfaceTexture), so it sends the six fields only
         // and drawn>encoded stays one stage.
-        val line = if (directRenderer != null) {
+        // B-179: directshell also draws straight into the encoder's input surface; there is
+        // no SurfaceTexture availability stamp, so it sends the six-field form too.
+        val line = if (directLatLine(directRenderer != null, directShell != null)) {
             "lat ${p.tPcUs} ${p.tRecvUs} ${p.tDispatchUs} ${p.tDrawUs} $tEncUs $seq"
         } else {
             "lat ${p.tPcUs} ${p.tRecvUs} ${p.tDispatchUs} ${p.tDrawUs} $tEncUs $seq " +
